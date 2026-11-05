@@ -570,9 +570,6 @@ show-config config:
 		'LAPACK_DIR' '$(LAPACK_DIR)' \
 		'SCALAPACK_DIR' '$(SCALAPACK_DIR)' \
 		'BLAS_DIR' '$(BLAS_DIR)' \
-		'PARMETIS_DIR' '$(PARMETIS_DIR)' \
-		'METIS_DIR' '$(METIS_DIR)' \
-		'GKLIB_DIR' '$(GKLIB_DIR)' \
 		'PFUNIT_ROOT' '$(PFUNIT_ROOT)' \
 		'DOXYGEN' '$(DOXYGEN)' \
 		'PYTHON' '$(PYTHON)' \
