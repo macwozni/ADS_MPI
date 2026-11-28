@@ -49,10 +49,35 @@ expect_failure() {
     fi
 }
 
-expect_failure 'equal degree, continuity-only enrichment' equal-degree \
-    'iGRM requires test degree greater than trial degree:'
-expect_failure 'test degree lower than trial degree' lower-degree \
-    'iGRM requires test degree greater than trial degree:'
+expect_success() {
+    local label=$1
+    local mode=$2
+    local status
+
+    : >"$stdout_file"
+    : >"$stderr_file"
+
+    if "$probe" "$mode" >"$stdout_file" 2>"$stderr_file"; then
+        status=0
+    else
+        status=$?
+    fi
+    checks=$((checks + 1))
+
+    if [[ $status -eq 0 && ! -s "$stdout_file" && ! -s "$stderr_file" ]]; then
+        printf 'PASS %s\n' "$label"
+    else
+        printf 'FAIL %s (status %d)\n' "$label" "$status"
+        sed 's/^/  stdout: /' "$stdout_file"
+        sed 's/^/  stderr: /' "$stderr_file"
+        failures=$((failures + 1))
+    fi
+}
+
+expect_success 'equal degree, continuity-only enrichment' equal-degree
+expect_success 'lower degree with equal enriched dimension' lower-degree-enriched
+expect_failure 'test space with smaller dimension' lower-degree \
+    'iGRM requires test dimension not smaller than trial:'
 expect_failure 'knot displacement above tolerance' shifted-location \
     'iGRM requires identical test/trial knot locations'
 expect_failure 'additional test knot location' extra-test-location \

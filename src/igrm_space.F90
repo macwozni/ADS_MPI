@@ -143,7 +143,7 @@ end function SameKnotLocations
 !> time loop.
 !>
 !> The validation currently enforces three conditions:
-!> - the test polynomial degree must be greater than the trial degree,
+!> - the test space must have at least as many basis functions as trial,
 !> - the test and trial knot vectors must contain the same distinct knot
 !>   locations,
 !> - the stored element counts must agree.
@@ -195,13 +195,6 @@ end function SameKnotLocations
 !> basis tables, assemble operators, or inspect the numerical contents of
 !> solution vectors.
 !
-!> @warning
-!> The current degree check is stricter than a general "test space richer
-!> than trial space" condition because it requires \p p_test > \p p_trial.
-!> Setups enriched purely through reduced continuity should be handled by
-!> a future validation rule based directly on degrees of freedom and
-!> unique knot locations.
-!
 !---------------------------------------------------------------------------
 subroutine ValidateIGRMMesh(U_test, p_test, n_test, nelem_test, &
                             U_trial, p_trial, n_trial, nelem_trial)
@@ -215,9 +208,9 @@ subroutine ValidateIGRMMesh(U_test, p_test, n_test, nelem_test, &
    real(kind=8), intent(in) :: U_test(0:n_test + p_test + 1)
    real(kind=8), intent(in) :: U_trial(0:n_trial + p_trial + 1)
 
-   if (p_test <= p_trial) then
-      write (ERROR_UNIT, *) 'iGRM requires test degree greater than trial degree:', &
-         p_test, p_trial
+   if (n_test < n_trial) then
+      write (ERROR_UNIT, *) 'iGRM requires test dimension not smaller than trial:', &
+         n_test + 1, n_trial + 1
       stop 1
    end if
 

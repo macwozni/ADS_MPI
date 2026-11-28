@@ -4,7 +4,7 @@ program test_ads_lifecycle
    use Setup, only: ADS_Setup, ADS_compute_data
    use parallelism, only: MYRANK, MYRANKX, MYRANKY, MYRANKZ, &
       NRPROC, NRPROCX, NRPROCY, NRPROCZ, InitializeParallelism, Cleanup_Parallelism
-   use ads_lifecycle, only: initialize, initialize_setup, &
+   use ads_lifecycle, only: initialize, initialize_igrm, initialize_setup, &
       ComputeDecomposition, AllocateADSdata, AllocateADS, &
       Cleanup_data, Cleanup_ADS
    implicit none
@@ -24,6 +24,7 @@ program test_ads_lifecycle
    call test_compute_decomposition(failures)
    call test_allocate_data_and_cleanup(failures)
    call test_initialize_setup(failures)
+   call test_initialize_igrm_repeated_continuities(failures)
    call test_one_dof_per_rank(failures)
    call test_full_initialize_and_reinitialize(failures)
 
@@ -72,11 +73,16 @@ contains
    subroutine test_compute_decomposition(failure_count)
       integer(kind=4), intent(inout) :: failure_count
       type(ADS_Setup) :: ads
-      integer(kind=4) :: cleanup_ierr
+      integer(kind=4) :: cleanup_ierr, e, nelem(3)
 
       ! N_DOF = 3*P + 1 forces a remainder on every distributed axis.
       ads%n = 3*(/NRPROCX, NRPROCY, NRPROCZ/)
       ads%p = (/2, 1, 3/)
+      nelem = ads%n - ads%p + 1
+      allocate(ads%Ox(nelem(1)), ads%Oy(nelem(2)), ads%Oz(nelem(3)))
+      ads%Ox = (/(e - 1, e = 1, nelem(1))/)
+      ads%Oy = (/(e - 1, e = 1, nelem(2))/)
+      ads%Oz = (/(e - 1, e = 1, nelem(3))/)
       call ComputeDecomposition(ads)
 
       call assert_global('ComputeDecomposition wires ownership, gathers, and neighbours', &
@@ -160,6 +166,74 @@ contains
                          cleanup_ierr == 0 .and. setup_is_clean(ads), &
                          failure_count)
    end subroutine test_initialize_setup
+
+
+   subroutine test_initialize_igrm_repeated_continuities(failure_count)
+      integer(kind=4), intent(inout) :: failure_count
+      type(ADS_Setup) :: test_space, trial_space
+      type(ADS_compute_data) :: data
+      integer(kind=4), parameter :: nelem(3) = (/4, 5, 6/)
+      integer(kind=4), parameter :: ptest(3) = (/2, 3, 2/)
+      integer(kind=4), parameter :: ctest(3) = (/-1, 0, 1/)
+      integer(kind=4), parameter :: ptrial(3) = (/1, 2, 3/)
+      integer(kind=4), parameter :: ctrial(3) = (/0, -1, 1/)
+      integer(kind=4) :: cleanup_ierr, lifecycle_ierr
+      integer(kind=4) :: expected_test_n(3), expected_trial_n(3)
+      integer(kind=4) :: expected_ng(3)
+      logical :: local_ok
+
+      expected_test_n = nelem*(ptest - ctest) + ctest
+      expected_trial_n = nelem*(ptrial - ctrial) + ctrial
+      expected_ng = max(ptest, ptrial) + 1
+
+      call initialize_igrm(nelem, ptest, ctest, ptrial, ctrial, &
+                           test_space, trial_space, data, lifecycle_ierr)
+
+      local_ok = lifecycle_ierr == 0
+      if (local_ok) then
+         local_ok = repeated_space_matches(test_space, expected_test_n, &
+                                           ptest, ctest, expected_ng, nelem)
+         local_ok = local_ok .and. repeated_space_matches( &
+            trial_space, expected_trial_n, ptrial, ctrial, expected_ng, nelem)
+      end if
+      call assert_global('initialize_igrm builds exact anisotropic repeated-continuity spaces', &
+                         local_ok, failure_count)
+
+      local_ok = lifecycle_ierr == 0
+      if (local_ok) then
+         local_ok = decomposition_matches(test_space) .and. &
+                    decomposition_matches(trial_space)
+         local_ok = local_ok .and. &
+                    all(test_space%lnelem == test_space%maxe - &
+                                               test_space%mine + 1)
+         local_ok = local_ok .and. &
+                    all(trial_space%lnelem == trial_space%maxe - &
+                                                 trial_space%mine + 1)
+      end if
+      call assert_global('initialize_igrm decomposes repeated knots by actual basis support', &
+                         local_ok, failure_count)
+
+      local_ok = lifecycle_ierr == 0
+      if (local_ok) then
+         local_ok = data_core_matches(data, &
+            min(test_space%mine, trial_space%mine), &
+            max(test_space%maxe, trial_space%maxe), expected_ng)
+         local_ok = local_ok .and. halo_plan_matches(data, trial_space)
+      end if
+      call assert_global('initialize_igrm allocates shared state for repeated spaces', &
+                         local_ok, failure_count)
+
+      call Cleanup_data(data, cleanup_ierr)
+      local_ok = cleanup_ierr == 0 .and. data_is_clean(data)
+      call Cleanup_ADS(test_space, cleanup_ierr)
+      local_ok = local_ok .and. cleanup_ierr == 0 .and. &
+                 setup_is_clean(test_space)
+      call Cleanup_ADS(trial_space, cleanup_ierr)
+      local_ok = local_ok .and. cleanup_ierr == 0 .and. &
+                 setup_is_clean(trial_space)
+      call assert_global('repeated-continuity lifecycle cleanup releases all state', &
+                         local_ok, failure_count)
+   end subroutine test_initialize_igrm_repeated_continuities
 
 
    subroutine test_one_dof_per_rank(failure_count)
@@ -410,11 +484,24 @@ contains
       do axis = 1, 3
          call expected_partition(ads%n(axis), procs(axis), coords(axis), &
             expected_nrcpp(axis), expected_ibeg(axis), expected_iend(axis))
-         expected_mine(axis) = max(expected_ibeg(axis) - ads%p(axis) - 1, 1)
-         expected_maxe(axis) = min(expected_iend(axis), &
-                                   ads%n(axis) + 1 - ads%p(axis))
          expected_s(axis) = expected_iend(axis) - expected_ibeg(axis) + 1
       end do
+
+      if (allocated(ads%Ox) .and. allocated(ads%Oy) .and. &
+          allocated(ads%Oz)) then
+         call expected_element_range(ads%Ox, ads%p(1), expected_ibeg(1), &
+                                     expected_iend(1), expected_mine(1), &
+                                     expected_maxe(1))
+         call expected_element_range(ads%Oy, ads%p(2), expected_ibeg(2), &
+                                     expected_iend(2), expected_mine(2), &
+                                     expected_maxe(2))
+         call expected_element_range(ads%Oz, ads%p(3), expected_ibeg(3), &
+                                     expected_iend(3), expected_mine(3), &
+                                     expected_maxe(3))
+      else
+         expected_mine = max(expected_ibeg - ads%p - 1, 1)
+         expected_maxe = min(expected_iend, ads%n + 1 - ads%p)
+      end if
 
       matches = all(ads%nrcpp == expected_nrcpp) .and. &
          all(ads%ibeg == expected_ibeg) .and. all(ads%iend == expected_iend)
@@ -502,6 +589,114 @@ contains
       nrcpp = base
       if (extra > 0) nrcpp = nrcpp + 1
    end subroutine expected_partition
+
+
+   pure subroutine expected_element_range(offset, degree, owned_begin, &
+                                          owned_end, element_begin, element_end)
+      integer(kind=4), intent(in) :: offset(:)
+      integer(kind=4), intent(in) :: degree, owned_begin, owned_end
+      integer(kind=4), intent(out) :: element_begin, element_end
+      integer(kind=4) :: e, first_owned, last_owned
+
+      first_owned = owned_begin - 1
+      last_owned = owned_end - 1
+      element_begin = size(offset) + 1
+      element_end = 0
+      do e = 1, size(offset)
+         if (offset(e) + degree < first_owned) cycle
+         if (offset(e) > last_owned) cycle
+         element_begin = min(element_begin, e)
+         element_end = max(element_end, e)
+      end do
+   end subroutine expected_element_range
+
+
+   logical function repeated_space_matches(ads, n, p, continuity, ng, nelem) &
+      result(matches)
+      type(ADS_Setup), intent(in) :: ads
+      integer(kind=4), intent(in) :: n(3), p(3), continuity(3), ng(3), nelem(3)
+
+      matches = initialized_storage_matches(ads, n, p, ng, nelem)
+      if (.not. matches) return
+      matches = repeated_axis_matches(ads%Ux, ads%Ox, ads%Jx, ads%Wx, &
+         ads%Xx, ads%NNx, n(1), p(1), continuity(1), nelem(1), ng(1))
+      matches = matches .and. repeated_axis_matches( &
+         ads%Uy, ads%Oy, ads%Jy, ads%Wy, ads%Xy, ads%NNy, &
+         n(2), p(2), continuity(2), nelem(2), ng(2))
+      matches = matches .and. repeated_axis_matches( &
+         ads%Uz, ads%Oz, ads%Jz, ads%Wz, ads%Xz, ads%NNz, &
+         n(3), p(3), continuity(3), nelem(3), ng(3))
+   end function repeated_space_matches
+
+
+   logical function repeated_axis_matches(U, O, J, W, X, N, ndof_last, p, &
+                                          continuity, nelem, ng) result(matches)
+      real(kind=8), intent(in) :: U(:), J(:), W(:), X(:, :)
+      integer(kind=4), intent(in) :: O(:)
+      real(kind=8), intent(in) :: N(0:, 0:, :, :)
+      integer(kind=4), intent(in) :: ndof_last, p, continuity, nelem, ng
+      integer(kind=4) :: e, k, multiplicity
+      real(kind=8) :: left, right, scale
+
+      matches = repeated_knot_matches(U, ndof_last, p, continuity, nelem)
+      if (.not. matches) return
+      matches = all(ieee_is_finite(J)) .and. all(ieee_is_finite(W)) .and. &
+                all(ieee_is_finite(X)) .and. all(ieee_is_finite(N))
+      if (.not. matches) return
+      matches = size(O) == nelem .and. size(J) == nelem .and. &
+                size(W) == ng .and. all(shape(X) == (/ng, nelem/)) .and. &
+                all(shape(N) == (/2, p + 1, ng, nelem/))
+      if (.not. matches) return
+
+      multiplicity = p - continuity
+      matches = all(O == (/(multiplicity*(e - 1), e = 1, nelem)/))
+      matches = matches .and. &
+                all(abs(J - 0.5d0/real(nelem, kind=8)) <= TOL)
+      matches = matches .and. all(W > 0.d0) .and. &
+                abs(sum(W) - 2.d0) <= TOL
+      scale = max(1.d0, real(nelem*p, kind=8))
+      do e = 1, nelem
+         left = real(e - 1, kind=8)/real(nelem, kind=8)
+         right = real(e, kind=8)/real(nelem, kind=8)
+         matches = matches .and. all(X(:, e) > left) .and. &
+                   all(X(:, e) < right)
+         do k = 1, ng
+            matches = matches .and. &
+                      abs(sum(N(0, :, k, e)) - 1.d0) <= TOL
+            matches = matches .and. &
+                      abs(sum(N(1, :, k, e))) <= TOL*scale
+         end do
+      end do
+   end function repeated_axis_matches
+
+
+   logical function repeated_knot_matches(U, n, p, continuity, nelem) &
+      result(matches)
+      real(kind=8), intent(in) :: U(:)
+      integer(kind=4), intent(in) :: n, p, continuity, nelem
+      integer(kind=4) :: copy, e, multiplicity, pos
+      real(kind=8) :: knot
+
+      multiplicity = p - continuity
+      matches = n == nelem*multiplicity + continuity
+      matches = matches .and. &
+                size(U) == 2*(p + 1) + (nelem - 1)*multiplicity
+      matches = matches .and. size(U) == n + p + 2
+      if (.not. matches) return
+
+      matches = all(U(1:p + 1) == 0.d0)
+      pos = p + 2
+      do e = 1, nelem - 1
+         knot = real(e, kind=8)/real(nelem, kind=8)
+         do copy = 1, multiplicity
+            matches = matches .and. abs(U(pos) - knot) <= TOL
+            pos = pos + 1
+         end do
+      end do
+      matches = matches .and. pos == size(U) - p
+      matches = matches .and. all(U(pos:) == 1.d0)
+      matches = matches .and. all(U(2:) >= U(:size(U) - 1))
+   end function repeated_knot_matches
 
 
    logical function numerical_setup_matches(ads) result(matches)

@@ -28,7 +28,7 @@
 !------------------------------------------------------------------------------
 module ADSS
 
-      use ads_lifecycle, ONLY: initialize, initialize_setup, ComputeDecomposition, &
+      use ads_lifecycle, ONLY: initialize, initialize_igrm, initialize_setup, ComputeDecomposition, &
                               AllocateADSdata, AllocateADS, Cleanup_data, Cleanup_ADS
       use ads_directional_solve, ONLY: solve_problem
       use mumps_solver, ONLY: SolveOneDirection
@@ -97,10 +97,15 @@ contains
 ! -------
 !> @param[out] mierr
 !> Returned status code.
+!>
+!> @param[out] maximum_scaled_residual
+!> Largest MUMPS scaled residual reported by the one-dimensional solves
+!> executed on this rank's processor faces. A caller that needs a global
+!> value must reduce it over the process grid.
 !
 !---------------------------------------------------------------------------
 subroutine MultiStep(iter, mix, RHS_fun, ads_test, ads_trial, ads_data, n, alpha_step, mierr, RHS_point, &
-                  lhs_mix, rhs_du_state)
+                  lhs_mix, rhs_du_state, test_norm_mix, maximum_scaled_residual)
       use Setup, ONLY: ADS_Setup, ADS_compute_data
       use projection_engine, ONLY: FormUn
       use Interfaces, ONLY: forcing_fun, rhs_point_fun
@@ -121,6 +126,10 @@ subroutine MultiStep(iter, mix, RHS_fun, ads_test, ads_trial, ads_data, n, alpha
       real(kind=8), intent(in), optional :: lhs_mix(4, 3, 3)
 !> @brief Optional RHS derivative-state selector indexed by coefficient row and substep.
       integer(kind=4), intent(in), optional :: rhs_du_state(6, 3)
+!> @brief Optional test-space Gram mixes by physical direction and substep.
+      real(kind=8), intent(in), optional :: test_norm_mix(4, 3, 3)
+!> @brief Largest local MUMPS scaled residual over all directional solves.
+      real(kind=8), intent(out), optional :: maximum_scaled_residual
 !> @brief Test and trial setup structures.
       type(ADS_setup), intent(in) :: ads_test, ads_trial
 !> @brief Runtime data updated in place.
@@ -128,11 +137,14 @@ subroutine MultiStep(iter, mix, RHS_fun, ads_test, ads_trial, ads_data, n, alpha
 !> @brief Returned status code.
       integer(kind=4), intent(out) :: mierr
       real(kind=8) :: mmix(4)
+      real(kind=8) :: local_scaled_residual, substep_scaled_residual
       integer(kind=4), dimension(3) :: direction
       integer(kind=4) :: substep
       integer(kind=4), dimension(3, 3) :: abc
 
       mierr = 0
+      local_scaled_residual = 0.d0
+      if (present(maximum_scaled_residual)) maximum_scaled_residual = 0.d0
       ads_data%rhs_du_state = 0
       if (present(rhs_du_state)) ads_data%rhs_du_state = rhs_du_state
 
@@ -150,13 +162,29 @@ subroutine MultiStep(iter, mix, RHS_fun, ads_test, ads_trial, ads_data, n, alpha
       abc(:, 3) = (/3, 1, 2/) ! z x y
       substep = 1
       call FormUn(substep, ads_trial, ads_data)
-      if (present(lhs_mix)) then
+      if (present(lhs_mix) .and. present(test_norm_mix)) then
             call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
-                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, lhs_mix(:, :, substep))
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        lhs_mix(:, :, substep), test_norm_mix(:, :, substep), &
+                        substep_scaled_residual)
+      else if (present(lhs_mix)) then
+            call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        lhs_mix(:, :, substep), &
+                        maximum_scaled_residual=substep_scaled_residual)
+      else if (present(test_norm_mix)) then
+            call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        test_norm_mix=test_norm_mix(:, :, substep), &
+                        maximum_scaled_residual=substep_scaled_residual)
       else
             call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
-                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point)
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        maximum_scaled_residual=substep_scaled_residual)
       end if
+      local_scaled_residual = max(local_scaled_residual, substep_scaled_residual)
+      if (present(maximum_scaled_residual)) &
+            maximum_scaled_residual = local_scaled_residual
       if (mierr /= 0) then
             call CleanupDirectionalWorkBuffers(ads_data)
             ads_data%rhs_du_state = 0
@@ -185,13 +213,29 @@ subroutine MultiStep(iter, mix, RHS_fun, ads_test, ads_trial, ads_data, n, alpha
       abc(:, 3) = (/1, 2, 3/) ! x y z
       substep = 2
       call FormUn(substep, ads_trial, ads_data)
-      if (present(lhs_mix)) then
+      if (present(lhs_mix) .and. present(test_norm_mix)) then
             call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
-                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, lhs_mix(:, :, substep))
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        lhs_mix(:, :, substep), test_norm_mix(:, :, substep), &
+                        substep_scaled_residual)
+      else if (present(lhs_mix)) then
+            call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        lhs_mix(:, :, substep), &
+                        maximum_scaled_residual=substep_scaled_residual)
+      else if (present(test_norm_mix)) then
+            call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        test_norm_mix=test_norm_mix(:, :, substep), &
+                        maximum_scaled_residual=substep_scaled_residual)
       else
             call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
-                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point)
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        maximum_scaled_residual=substep_scaled_residual)
       end if
+      local_scaled_residual = max(local_scaled_residual, substep_scaled_residual)
+      if (present(maximum_scaled_residual)) &
+            maximum_scaled_residual = local_scaled_residual
       if (mierr /= 0) then
             call CleanupDirectionalWorkBuffers(ads_data)
             ads_data%rhs_du_state = 0
@@ -220,13 +264,29 @@ subroutine MultiStep(iter, mix, RHS_fun, ads_test, ads_trial, ads_data, n, alpha
       abc(:, 3) = (/2, 1, 3/) ! y x z
       substep = 3
       call FormUn(substep, ads_trial, ads_data)
-      if (present(lhs_mix)) then
+      if (present(lhs_mix) .and. present(test_norm_mix)) then
             call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
-                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, lhs_mix(:, :, substep))
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        lhs_mix(:, :, substep), test_norm_mix(:, :, substep), &
+                        substep_scaled_residual)
+      else if (present(lhs_mix)) then
+            call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        lhs_mix(:, :, substep), &
+                        maximum_scaled_residual=substep_scaled_residual)
+      else if (present(test_norm_mix)) then
+            call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        test_norm_mix=test_norm_mix(:, :, substep), &
+                        maximum_scaled_residual=substep_scaled_residual)
       else
             call Sub_Step(ads_test, ads_trial, iter, mmix, direction, substep, abc, &
-                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point)
+                        n, alpha_step, RHS_fun, ads_data, mierr, RHS_point, &
+                        maximum_scaled_residual=substep_scaled_residual)
       end if
+      local_scaled_residual = max(local_scaled_residual, substep_scaled_residual)
+      if (present(maximum_scaled_residual)) &
+            maximum_scaled_residual = local_scaled_residual
       if (mierr /= 0) then
             call CleanupDirectionalWorkBuffers(ads_data)
             ads_data%rhs_du_state = 0
@@ -412,7 +472,8 @@ end function TransposedCouplingMix
 !---------------------------------------------------------------------------
 subroutine Sub_Step(ads_test, ads_trial, iter, mix, direction, substep, abc, &
                   n, alpha_step, &
-                  RHS_fun, ads_data, mierr, RHS_point, lhs_mix)
+                  RHS_fun, ads_data, mierr, RHS_point, lhs_mix, test_norm_mix, &
+                  maximum_scaled_residual)
       use Setup, ONLY: ADS_Setup, ADS_compute_data
       ! use parallelism, ONLY: PRINTRANK, MYRANKX, MYRANKY, MYRANKZ
       ! use communicators, ONLY: COMMX, COMMY, COMMZ
@@ -447,6 +508,10 @@ subroutine Sub_Step(ads_test, ads_trial, iter, mix, direction, substep, abc, &
       procedure(rhs_point_fun), optional :: RHS_point
 !> @brief Optional LHS mixing vectors indexed by physical direction.
       real(kind=8), intent(in), optional :: lhs_mix(4, 3)
+!> @brief Optional test-space Gram mixing vectors by physical direction.
+      real(kind=8), intent(in), optional :: test_norm_mix(4, 3)
+!> @brief Largest local MUMPS scaled residual over this substep.
+      real(kind=8), intent(out), optional :: maximum_scaled_residual
 !> @brief Runtime data updated in place.
       type(ADS_compute_data), intent(inout) :: ads_data
 !> @brief Returned status code.
@@ -456,12 +521,20 @@ subroutine Sub_Step(ads_test, ads_trial, iter, mix, direction, substep, abc, &
       integer(kind=4) :: ierr!, iret
       real(kind=8) :: mass_mix(4)
       real(kind=8) :: solve_mix(4, 3)
+      real(kind=8) :: norm_mix(4, 3)
       real(kind=8) :: solve_mixA(4), solve_mixB(4), solve_mixBT(4)
+      real(kind=8) :: direction_scaled_residual, local_scaled_residual
       ! real(kind=8) :: time1, time2
       logical :: igrm
 
       mierr = 0
+      local_scaled_residual = 0.d0
+      if (present(maximum_scaled_residual)) maximum_scaled_residual = 0.d0
       mass_mix = (/1.d0, 0.d0, 0.d0, 0.d0/)
+      do diridx = 1, 3
+            norm_mix(:, diridx) = mass_mix
+      end do
+      if (present(test_norm_mix)) norm_mix = test_norm_mix
       if (present(lhs_mix)) then
             solve_mix = lhs_mix
       else
@@ -497,7 +570,7 @@ subroutine Sub_Step(ads_test, ads_trial, iter, mix, direction, substep, abc, &
 ! Solve the first problem
 !--------------------------------------------------------------------
       if (direction(a) .EQ. 1) then
-            solve_mixA = mass_mix
+            solve_mixA = norm_mix(:, a)
       else
             solve_mixA = solve_mix(:, a)
       end if
@@ -507,7 +580,11 @@ subroutine Sub_Step(ads_test, ads_trial, iter, mix, direction, substep, abc, &
             solve_mixB = TransposedCouplingMix(solve_mix(:, a))
       call solve_problem(ads_test, ads_trial, abc(1, 1), abc(2, 1), abc(3, 1), &
                         solve_mixA, solve_mixB, solve_mixBT, direction, igrm, &
-                        ads_data%F, ads_data%F2, ads_data%Ft, ads_data%Ft2, mierr)
+                        ads_data%F, ads_data%F2, ads_data%Ft, ads_data%Ft2, mierr, &
+                        direction_scaled_residual)
+      local_scaled_residual = max(local_scaled_residual, direction_scaled_residual)
+      if (present(maximum_scaled_residual)) &
+            maximum_scaled_residual = local_scaled_residual
       if (mierr /= 0) return
 
 !--------------------------------------------------------------------
@@ -515,7 +592,7 @@ subroutine Sub_Step(ads_test, ads_trial, iter, mix, direction, substep, abc, &
 !--------------------------------------------------------------------
       a=abc(1, 2)
       if (direction(a) .EQ. 1) then
-            solve_mixA = mass_mix
+            solve_mixA = norm_mix(:, a)
       else
             solve_mixA = solve_mix(:, a)
       end if
@@ -525,7 +602,11 @@ subroutine Sub_Step(ads_test, ads_trial, iter, mix, direction, substep, abc, &
             solve_mixB = TransposedCouplingMix(solve_mix(:, a))
       call solve_problem(ads_test, ads_trial, abc(1, 2), abc(2, 2), abc(3, 2), &
                         solve_mixA, solve_mixB, solve_mixBT, direction, igrm, &
-                        ads_data%F2, ads_data%F3, ads_data%Ft2, ads_data%Ft3, mierr)
+                        ads_data%F2, ads_data%F3, ads_data%Ft2, ads_data%Ft3, mierr, &
+                        direction_scaled_residual)
+      local_scaled_residual = max(local_scaled_residual, direction_scaled_residual)
+      if (present(maximum_scaled_residual)) &
+            maximum_scaled_residual = local_scaled_residual
       if (mierr /= 0) return
 
 !--------------------------------------------------------------------
@@ -533,7 +614,7 @@ subroutine Sub_Step(ads_test, ads_trial, iter, mix, direction, substep, abc, &
 !--------------------------------------------------------------------
       a=abc(1, 3)
       if (direction(a) .EQ. 1) then
-            solve_mixA = mass_mix
+            solve_mixA = norm_mix(:, a)
       else
             solve_mixA = solve_mix(:, a)
       end if
@@ -543,7 +624,11 @@ subroutine Sub_Step(ads_test, ads_trial, iter, mix, direction, substep, abc, &
             solve_mixB = TransposedCouplingMix(solve_mix(:, a))
       call solve_problem(ads_test, ads_trial, abc(1, 3), abc(2, 3), abc(3, 3), &
                         solve_mixA, solve_mixB, solve_mixBT, direction, igrm, &
-                        ads_data%F3, ads_data%F, ads_data%Ft3, ads_data%Ft, mierr)
+                        ads_data%F3, ads_data%F, ads_data%Ft3, ads_data%Ft, mierr, &
+                        direction_scaled_residual)
+      local_scaled_residual = max(local_scaled_residual, direction_scaled_residual)
+      if (present(maximum_scaled_residual)) &
+            maximum_scaled_residual = local_scaled_residual
       if (mierr /= 0) return
 
 #ifdef IINFO

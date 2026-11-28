@@ -44,17 +44,20 @@ contains
    subroutine test_success(sparse_matrix_ptr, failure_count)
       type(sparse_matrix), pointer, intent(in) :: sparse_matrix_ptr
       integer(kind=4), intent(inout) :: failure_count
-      real(kind=8) :: rhs(2, 2), expected(2, 2)
+      real(kind=8) :: rhs(2, 2), expected(2, 2), maximum_scaled_residual
       integer(kind=4) :: status
 
       rhs = reshape((/1.d0, 2.d0, 3.d0, 4.d0/), shape(rhs))
       expected = 2.d0*rhs
       call configure_mumps_stub(999, 0)
-      call SolveOneDirection(rhs, 2, 1, 1, sparse_matrix_ptr, status)
+      call SolveOneDirection(rhs, 2, 1, 1, sparse_matrix_ptr, status, &
+                             maximum_scaled_residual)
 
       call assert_true('success returns zero', status == 0, failure_count)
       call assert_true('success copies every solved RHS', all(rhs == expected), &
                        failure_count)
+      call assert_true('success reports the maximum scaled RHS residual', &
+                       maximum_scaled_residual == 7.d-9, failure_count)
       call assert_true('success executes every MUMPS phase', &
                        expected_jobs((/-1, 1, 2, 3, 3, -2/)), failure_count)
       call assert_true('analysis receives a recorded MUMPS contract', &
@@ -251,16 +254,19 @@ contains
    subroutine test_zero_right_hand_sides(sparse_matrix_ptr, failure_count)
       type(sparse_matrix), pointer, intent(in) :: sparse_matrix_ptr
       integer(kind=4), intent(inout) :: failure_count
-      real(kind=8) :: rhs(2, 0)
+      real(kind=8) :: rhs(2, 0), maximum_scaled_residual
       integer(kind=4) :: status
 
       call configure_mumps_stub(999, 0)
-      call SolveOneDirection(rhs, 0, 1, 1, sparse_matrix_ptr, status)
+      call SolveOneDirection(rhs, 0, 1, 1, sparse_matrix_ptr, status, &
+                             maximum_scaled_residual)
 
       call assert_true('zero RHS columns return success', status == 0, &
                        failure_count)
       call assert_true('zero RHS columns skip solve jobs but finalize', &
                        expected_jobs((/-1, 1, 2, -2/)), failure_count)
+      call assert_true('zero RHS columns report a zero scaled residual', &
+                       maximum_scaled_residual == 0.d0, failure_count)
    end subroutine test_zero_right_hand_sides
 
 

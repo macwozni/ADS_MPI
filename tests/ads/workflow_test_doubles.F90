@@ -102,6 +102,7 @@ end module sparse
 module ads_lifecycle
    implicit none
    integer(kind=4), parameter :: initialize = 0
+   integer(kind=4), parameter :: initialize_igrm = 0
    integer(kind=4), parameter :: initialize_setup = 0
    integer(kind=4), parameter :: ComputeDecomposition = 0
    integer(kind=4), parameter :: AllocateADSdata = 0
@@ -186,7 +187,8 @@ module ads_directional_solve
 contains
 
    subroutine solve_problem(ads_test, ads_trial, a, b, c, mixA, mixB, mixBT, &
-                            direction, igrm, F, F2, Ft, Ft2, ierr)
+                            direction, igrm, F, F2, Ft, Ft2, ierr, &
+                            maximum_scaled_residual)
       type(ADS_Setup), intent(in) :: ads_test, ads_trial
       integer(kind=4), intent(in) :: a, b, c, direction(3)
       real(kind=8), intent(in) :: mixA(4), mixB(4), mixBT(4)
@@ -194,6 +196,7 @@ contains
       real(kind=8), allocatable, intent(inout) :: F(:, :), F2(:, :)
       real(kind=8), allocatable, intent(inout) :: Ft(:, :), Ft2(:, :)
       integer(kind=4), intent(out) :: ierr
+      real(kind=8), intent(out), optional :: maximum_scaled_residual
 
       solve_call_count = solve_call_count + 1
       recorded_solve_axes(:, solve_call_count) = (/a, b, c/)
@@ -202,6 +205,8 @@ contains
       recorded_solve_mixA(:, solve_call_count) = mixA
       recorded_solve_mixB(:, solve_call_count) = mixB
       recorded_solve_mixBT(:, solve_call_count) = mixBT
+      if (present(maximum_scaled_residual)) &
+         maximum_scaled_residual = real(solve_call_count, kind=8)*1.d-12
       ierr = solve_status(solve_call_count)
       if (ierr /= 0) return
 

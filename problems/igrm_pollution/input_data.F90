@@ -18,6 +18,7 @@ module input_data
    real(kind=8), parameter, public :: DIFFUSION(3) = &
       (/ 50.d0, 50.d0, 0.5d0 /)
    real(kind=8), parameter, public :: WIND_SPEED = 5.d0
+   real(kind=8), parameter, public :: INITIAL_WIND(3) = (/0.d0, 5.d0, 0.d0/)
    real(kind=8), parameter, public :: SOURCE_CENTER(3) = &
       (/ 3000.d0, 2000.d0, 2000.d0 /)
    real(kind=8), parameter, public :: SOURCE_RADIUS = 25.d0
@@ -162,7 +163,7 @@ pure function emission(X) result(value)
 end function emission
 
 !------------------------------------------------------------------------------
-!> Corrected wind law used uniformly from t=0 onward.
+!> Wind law assigned by the reference driver after each completed step.
 !------------------------------------------------------------------------------
 pure function wind_at_time(time) result(wind)
    implicit none
@@ -188,9 +189,9 @@ subroutine ValidateContinuity(continuity, degree, space_name)
    integer(kind=4), intent(in) :: continuity, degree
    character(*), intent(in) :: space_name
 
-   if (continuity < 0 .or. continuity > degree - 1) then
+   if (continuity < -1 .or. continuity > degree - 1) then
       write (*, '(A)') trim(space_name) // &
-         ' continuity must be between zero and polynomial degree minus one'
+         ' continuity must be between minus one and polynomial degree minus one'
       stop 5
    end if
 

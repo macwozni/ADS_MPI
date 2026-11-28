@@ -80,11 +80,19 @@ contains
 !> The argument is optional for source compatibility. If an older caller
 !> omits it and MUMPS fails, the complete MPI job is aborted instead of
 !> stopping only the calling rank.
+!>
+!> @param[out] maximum_scaled_residual
+!> Maximum over all successfully solved right-hand sides of MUMPS
+!> `RINFOG(6)`, i.e. the infinity norm of the residual scaled by the
+!> matrix and solution infinity norms. The argument is optional for source
+!> compatibility.
 !
 !---------------------------------------------------------------------------
-subroutine SolveOneDirection(RHS, eqnum, n, p, sprsmtrx, ierr)
+subroutine SolveOneDirection(RHS, eqnum, n, p, sprsmtrx, ierr, &
+                             maximum_scaled_residual)
       use sparse
       use mpi
+      use, intrinsic :: ieee_arithmetic, ONLY: ieee_is_finite
       implicit none
       include 'dmumps_struc.h'
 !> @brief Right-hand-side matrix overwritten by the solution.
@@ -97,12 +105,17 @@ subroutine SolveOneDirection(RHS, eqnum, n, p, sprsmtrx, ierr)
       type(sparse_matrix), pointer, intent(in) :: sprsmtrx
 !> @brief First MUMPS error code, or zero after a successful solve.
       integer(kind=4), intent(out), optional :: ierr
+!> @brief Largest scaled residual reported for a solved RHS.
+      real(kind=8), intent(out), optional :: maximum_scaled_residual
       integer(kind=4) :: i
       integer(kind=4) :: first_error, abort_ierr
+      real(kind=8) :: scaled_residual
       logical :: mumps_instance_started
       type(dmumps_struc) :: mumps_par
 
       first_error = 0
+      scaled_residual = 0.d0
+      if (present(maximum_scaled_residual)) maximum_scaled_residual = 0.d0
       mumps_instance_started = .false.
       nullify(mumps_par%irn, mumps_par%jcn, mumps_par%a, mumps_par%rhs)
       nullify(mumps_par%intr_encoding)
@@ -179,6 +192,13 @@ subroutine SolveOneDirection(RHS, eqnum, n, p, sprsmtrx, ierr)
             call dmumps(mumps_par)
             call CheckMumpsStatus('solve', first_error)
             if (first_error /= 0) go to 900
+            if (ieee_is_finite(mumps_par%rinfog(6)) .and. &
+                mumps_par%rinfog(6) >= 0.d0) then
+                  scaled_residual = max(scaled_residual, &
+                                        mumps_par%rinfog(6))
+            else
+                  scaled_residual = huge(0.d0)
+            end if
             rhs(1:n + 1, i) = mumps_par%rhs(1:n + 1)
       end do
 
@@ -204,6 +224,8 @@ subroutine SolveOneDirection(RHS, eqnum, n, p, sprsmtrx, ierr)
             call MPI_Abort(MPI_COMM_WORLD, first_error, abort_ierr)
             stop 5
       end if
+      if (present(maximum_scaled_residual)) &
+            maximum_scaled_residual = scaled_residual
 
 contains
 

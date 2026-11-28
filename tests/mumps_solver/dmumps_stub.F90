@@ -17,6 +17,7 @@ subroutine dmumps(mumps_par)
    end if
    mumps_par%info = 0
    mumps_par%infog = 0
+   mumps_par%rinfog = 0.d0
 
    if (mumps_par%job == -1 .and. initialization_starts_instance) then
       allocate(mumps_par%intr_encoding(1))
@@ -38,5 +39,10 @@ subroutine dmumps(mumps_par)
       mumps_par%info(1) = finalization_code
    else if (mumps_par%job == 3) then
       mumps_par%rhs = 2.d0*mumps_par%rhs
+      if (occurrence == 1) then
+         mumps_par%rinfog(6) = 7.d-9
+      else
+         mumps_par%rinfog(6) = real(occurrence, kind=8)*1.d-12
+      end if
    end if
 end subroutine dmumps

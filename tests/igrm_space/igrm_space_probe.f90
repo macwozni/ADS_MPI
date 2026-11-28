@@ -33,6 +33,17 @@ program igrm_space_probe
       U_test = (/ 0.d0, 0.d0, 0.5d0, 1.d0, 1.d0 /)
       U_trial = (/ 0.d0, 0.d0, 0.d0, 0.5d0, 1.d0, 1.d0, 1.d0 /)
 
+   case ("lower-degree-enriched")
+      p_test = 1
+      n_test = 3
+      nelem_test = 2
+      p_trial = 2
+      n_trial = 3
+      nelem_trial = 2
+      allocate(U_test(0:5), U_trial(0:6))
+      U_test = (/ 0.d0, 0.d0, 0.5d0, 0.5d0, 1.d0, 1.d0 /)
+      U_trial = (/ 0.d0, 0.d0, 0.d0, 0.5d0, 1.d0, 1.d0, 1.d0 /)
+
    case ("shifted-location")
       p_test = 2
       n_test = 3
@@ -85,7 +96,10 @@ program igrm_space_probe
    call ValidateIGRMMesh(U_test, p_test, n_test, nelem_test, &
                          U_trial, p_trial, n_trial, nelem_trial)
 
-   write(ERROR_UNIT, '(A)') "validation unexpectedly succeeded"
-   stop 98
+   if (trim(mode) /= "equal-degree" .and. &
+       trim(mode) /= "lower-degree-enriched") then
+      write(ERROR_UNIT, '(A)') "validation unexpectedly succeeded"
+      stop 98
+   end if
 
 end program igrm_space_probe

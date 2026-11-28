@@ -205,31 +205,45 @@ D = (50, 50, 0.5).
 
 The compact source is centered at `(3000, 2000, 2000)` with radius `25`.
 For `r2 = min(sum(((x - center) / 25)^2), 1)`, its value is
-`(r2 - 1)^2 (r2 + 1)^2`. The time step is the upstream value `1.8`; the
-three directional substeps use `dt/3`. The time-dependent upstream wind law
-is evaluated consistently at the beginning of every physical step, including
-`t=0`, removing the prototype's discontinuous first update.
+`(r2 - 1)^2 (r2 + 1)^2`. The time step is the upstream value `1.8`; each of
+the three directional phases uses the literal reference weight `dt/2`.
+The first physical step uses the constructor wind `(0,5,0)`. After completing
+one-based step `k`, the driver evaluates the wind law at `t=(k-1)*dt`, so the
+value produced at `t=0` is used by the second step. This one-step schedule is
+intentional because it is the behavior of the pinned reference, even though it
+is unusual.
+
+The driver clock and the literal phase weights are not normalized to the same
+physical increment. The reported clock advances by `dt` per complete update,
+but three directional phases each use `h=dt/2`. For the diagnostic equation
+`u_t=1`, zero initial state, zero diffusion and zero wind, two updates with
+`dt=0.3` report `t=0.6`, while the three-phase prototype produces `u=0.9`
+(the final-step x/y/z L2 norms are `0.6`, `0.75`, and `0.9`). The corresponding
+PDE solution at physical time `0.6` is `0.6`. The automated check therefore
+confirms literal reproduction of the reference phase weights, not a physically
+normalized time discretization. The weights, source, and reported clock remain
+unchanged here; deciding whether to revise the scheme is a separate task.
 
 The trial and enriched test spaces have independently selectable degrees and
-conforming continuities (`0 <= C <= p-1`). The upstream parser also permits
-`C=-1`, but that broken space is deliberately rejected here: the prototype
-does not contain the facet flux and trace terms required for a DG diffusion
-formulation. `adapt=1` enables the upstream nonuniform knot map in the x
-direction; `adapt=0` uses a uniform mesh. The implementation uses only the
-existing ADS interfaces and keeps all pollution-specific assembly and model
-data inside `problems/igrm_pollution`.
+continuities (`-1 <= C <= p-1`).  `C=-1` reproduces the reference's fully
+broken knot construction; it should not be interpreted as a complete DG
+method because the reference has no facet flux or trace unknowns. `adapt=1`
+enables the upstream nonuniform knot map in the x direction; `adapt=0` uses a
+uniform mesh.  The mixed assembler uses `max(p_trial,p_test)+1` Gauss points
+in every axis, as does the reference.
 
 As in the upstream prototype, diffusion uses the natural zero-flux boundary
 condition. Advection remains in the strong volume form and has no separately
 imposed inflow value. These conditions are part of the comparison model.
 
 The formulation follows
-[`pollution_dpg_3d.hpp`](https://github.com/marcinlos/iga-ads/blob/959ac6e03b6b0e7332c1e253c1907bc502269d74/examples/pollution/pollution_dpg_3d.hpp)
+[`pollution_dpg_3d.hpp`](https://github.com/marcinlos/iga-ads/blob/d31d5ddd71cf9d23865362ed2420c004a4078798/examples/pollution/pollution_dpg_3d.hpp)
 and
-[`dpg3d.cpp`](https://github.com/marcinlos/iga-ads/blob/959ac6e03b6b0e7332c1e253c1907bc502269d74/examples/pollution/dpg3d.cpp)
-at upstream revision `959ac6e03b6b0e7332c1e253c1907bc502269d74`.
-Obvious prototype copy-and-paste defects in the z-direction indexing and
-temporary-buffer selection are corrected rather than reproduced.
+[`dpg3d.cpp`](https://github.com/marcinlos/iga-ads/blob/d31d5ddd71cf9d23865362ed2420c004a4078798/examples/pollution/dpg3d.cpp)
+at upstream revision `d31d5ddd71cf9d23865362ed2420c004a4078798`.
+Copy-and-paste index/buffer defects, overlapping in-place transposes, and the
+invalid rectangular-band transpose stride are corrected according to the
+operator dimensions rather than reproduced.
 
 Arguments:
 
@@ -247,12 +261,37 @@ The initial field is written to `out_0.vti`, followed by `out_1.vti` through
 direction, matching upstream. Set `ADS_POLLUTION_OUTPUT_RESOLUTION` to a
 positive integer for smaller diagnostic files; automated tests use `4`.
 
-The current problem-local direct implementation computes the dense
-directional solves on MPI rank zero and broadcasts the final coefficients.
-Multiple ranks therefore verify deterministic replication but do not yet
-accelerate this problem. The reported `maximum coefficient abs` diagnostic is
-the largest trial coefficient magnitude, not a separately sampled field
-maximum.
+The three normal-equation phases run through the common distributed
+gather/solve/scatter path and its OpenMP-parallel assembly and reconstruction.
+The complete coefficient tensor is gathered and replicated only for the
+public result object and VTI output. The active direction uses the reference
+test Gram `M_VV+S_VV`; passive directions use trial mass. The reported
+`maximum coefficient abs` diagnostic is the largest trial coefficient
+magnitude, not a separately sampled field maximum. `directional L2` reports
+one scalar norm of the states after x, y, and z respectively; these three
+numbers are not snapshots of the complete intermediate tensors. The reported
+maximum scaled solve residual is the world maximum of MUMPS `RINFOG(6)` over
+all right-hand sides, solving faces, directions, and completed steps. It checks
+the direct saddle solves and must not be confused with the DPG
+error-representative norm induced by `M_VV+S_VV`.
+
+The compact radius-25 source can be missed completely by coarse tensor Gauss
+rules. In particular, the example command below (`N=4,p_test=2`) intentionally
+produces a zero discrete forcing. Use a verified source-resolving configuration
+when testing nonzero physics; zero output from the coarse smoke case is not a
+nonzero-solution validation.
+
+The exact integral of the default emission over `[0,5000]^3` is
+`2,000,000*pi/231 = 27199.936394716824`. By contrast, the retained reference
+tensor rule for `N=7`, linear trial functions, and two Gauss points per axis
+samples only one point inside the radius-25 source and gives approximately
+`37009365.67287707`, about `1360.64162562` times the exact integral. The
+production `source integral` field is this distributed tensor-Gauss sum (with
+last-digit variation from floating-point knot construction), not the analytic
+integral. The N=7 test confirms nonzero source sampling and execution of the
+distributed algorithm; it does not establish emission-integration accuracy or
+physical accuracy of the computed solution. The reference quadrature is kept
+unchanged for compatibility.
 
 ```bash
 ADS_POLLUTION_OUTPUT_RESOLUTION=4 \

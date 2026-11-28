@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass
 import hashlib
 import math
@@ -1579,7 +1580,44 @@ class IntegrationSuite:
         )
 
 
+def run_legacy_ads_regression(suite: IntegrationSuite) -> None:
+    """Exercise the historical ADS API through real assembly, MPI and MUMPS."""
+    serial = suite.run_driver(
+        "legacy ADS manufactured DG serial",
+        1,
+        1,
+        "pure_diffusion_nonzero_oracle",
+        ["dg", 1.0e-2, 2, 1, 1, 1],
+    )
+    mpi4 = suite.run_driver(
+        "legacy ADS manufactured DG 1x2x2 OMP2",
+        4,
+        2,
+        "pure_diffusion_nonzero_oracle",
+        ["dg", 1.0e-2, 2, 1, 2, 2],
+    )
+    for case in (serial, mpi4):
+        suite.expect_manufactured_diffusion_equilibrium(case, 2)
+        for step in range(3):
+            filename = f"step{step}.vti"
+            suite.expect_valid_vti(case, filename)
+            suite.expect_manufactured_exact_vti(case, filename)
+    for step in range(3):
+        filename = f"step{step}.vti"
+        suite.expect_same_manufactured_vti(
+            serial,
+            filename,
+            mpi4,
+            filename,
+            f"legacy ADS serial vs MPI4 {filename}",
+        )
+
+
 def run_suite(suite: IntegrationSuite) -> None:
+    # Keep the focused historical-API regression inside the complete gate as
+    # well as exposing it separately for fast reproduction.
+    run_legacy_ads_regression(suite)
+
     # Constant projection: real MUMPS, a 2x2x2 MPI grid, uneven DOF ownership,
     # and degree-four support crossing rank boundaries in every direction.
     l2_serial = suite.run_driver(
@@ -2178,13 +2216,26 @@ def run_suite(suite: IntegrationSuite) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="End-to-end numerical checks for real MPI/OpenMP drivers"
+    )
+    parser.add_argument(
+        "--legacy-ads-only",
+        action="store_true",
+        help="run only the serial/MPI manufactured regression of the old ADS API",
+    )
+    arguments = parser.parse_args()
+
     def exit_on_termination(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGTERM, exit_on_termination)
     suite = IntegrationSuite()
     try:
-        run_suite(suite)
+        if arguments.legacy_ads_only:
+            run_legacy_ads_regression(suite)
+        else:
+            run_suite(suite)
         if suite.failures:
             print(f"FAILED ({suite.failures}/{suite.checks} integration checks)")
             return 1

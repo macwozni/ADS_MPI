@@ -106,12 +106,10 @@ contains
 !>
 !> @warning
 !> Both spaces must describe the same sequence of nonempty knot spans.
-!> The first-space degree is assumed to be at least the second-space
-!> degree because it selects the shared quadrature order.
 !>
 !> @warning
 !> The current Gauss-rule table supports at most ten quadrature points,
-!> therefore \p p1 must not exceed nine.
+!> therefore neither degree may exceed nine.
 !
 !---------------------------------------------------------------------------
 subroutine MKBBT_large(nelem, U1, p1, n1, U2, p2, n2, mixA, mixB, mixBT, sprsmtrx)
@@ -133,13 +131,13 @@ subroutine MKBBT_large(nelem, U1, p1, n1, U2, p2, n2, mixA, mixB, mixBT, sprsmtr
 !> @brief Element Jacobians.
    real(kind=8), dimension(nelem) :: J
 !> @brief Gauss weights for the quadrature rule.
-   real(kind=8), dimension(p1 + 1) :: W
+   real(kind=8), dimension(max(p1, p2) + 1) :: W
 !> @brief Physical Gauss-point coordinates on all elements.
-   real(kind=8), dimension(p1 + 1, nelem) :: X
+   real(kind=8), dimension(max(p1, p2) + 1, nelem) :: X
 !> @brief Basis values and first derivatives for the first space.
-   real(kind=8), dimension(0:1, 0:p1, p1 + 1, nelem) :: NN1
+   real(kind=8), dimension(0:1, 0:p1, max(p1, p2) + 1, nelem) :: NN1
 !> @brief Basis values and first derivatives for the second space.
-   real(kind=8), dimension(0:1, 0:p2, p1 + 1, nelem) :: NN2
+   real(kind=8), dimension(0:1, 0:p2, max(p1, p2) + 1, nelem) :: NN2
 !> @brief Highest derivative order requested from basis evaluation.
    integer(kind=4) :: dd
 !> @brief Row and column indices of the assembled sparse entry.
@@ -168,7 +166,7 @@ subroutine MKBBT_large(nelem, U1, p1, n1, U2, p2, n2, mixA, mixB, mixBT, sprsmtr
    real(kind=8), dimension(0:p1, 0:p2) :: elmatBT
 
    mm1 = n1 + p1 + 1
-   ng = p1 + 1
+   ng = max(p1, p2) + 1
    dd = 1
    mm2 = n2 + p2 + 1
 

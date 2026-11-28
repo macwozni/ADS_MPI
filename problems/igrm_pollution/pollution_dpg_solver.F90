@@ -1,6 +1,6 @@
 !------------------------------------------------------------------------------
 !> @file pollution_dpg_solver.F90
-!> @brief Corrected, problem-local 3D directional DPG pollution solver.
+!> @brief Distributed 3D directional DPG pollution solver.
 !------------------------------------------------------------------------------
 module pollution_dpg_solver
 
@@ -23,6 +23,11 @@ module pollution_dpg_solver
    integer(kind=8), parameter :: MAX_WORK_ENTRIES = 50000000_8
    integer(kind=8), parameter :: MAX_OUTPUT_POINTS = 10000000_8
    real(kind=8), parameter :: RESIDUAL_TOLERANCE = 1.d-8
+
+   ! Read-only during each OpenMP-parallel RHS assembly pass.
+   real(kind=8), save :: active_half_step = 0.d0
+   real(kind=8), save :: active_diffusion(3) = 0.d0
+   real(kind=8), save :: active_wind(3) = 0.d0
 
    abstract interface
       function WindFunction(time) result(wind)
@@ -54,8 +59,10 @@ module pollution_dpg_solver
       real(kind=8) :: total_mass = 0.d0
       real(kind=8) :: maximum_abs = 0.d0
       real(kind=8) :: source_integral = 0.d0
+      ! Maximum MUMPS RINFOG(6): ||A*x-b||_inf/(||A||_inf*||x||_inf).
       real(kind=8) :: maximum_relative_residual = 0.d0
       real(kind=8) :: wind(3) = 0.d0
+      real(kind=8) :: directional_l2(3) = 0.d0
    end type PollutionDPGStats
 
    type, public :: PollutionDPGSolution
@@ -108,23 +115,22 @@ module pollution_dpg_solver
    public :: WindFunction
    public :: SolvePollutionDPG3D
    public :: EvaluatePollutionDPG
+   public :: EvaluatePollutionDPGWithGradient
    public :: WritePollutionDPGVTI
    public :: CleanupPollutionDPGSolution
 
 contains
 
 !------------------------------------------------------------------------------
-!> Run the corrected three-sweep DPG scheme on rank zero and replicate the
-!> final trial coefficients.  The existing library API remains unchanged.
+!> Run the three-sweep DPG scheme through the distributed ADS engine and
+!> replicate only the public result tensor used by diagnostics and VTI output.
 !------------------------------------------------------------------------------
 subroutine SolvePollutionDPG3D(nelem, adapt_mesh, p_trial, c_trial, p_test, &
                                c_test, steps, dt, domain_length, diffusion, &
                                wind_function, source, source_min, source_max, &
                                output_resolution, write_output, solution, &
-                               stats, ierr)
+                               stats, ierr, initial_wind)
    use Interfaces, only: forcing_fun
-   use parallelism, only: MYRANK
-   use mpi
 
    implicit none
 
@@ -138,33 +144,508 @@ subroutine SolvePollutionDPG3D(nelem, adapt_mesh, p_trial, c_trial, p_test, &
    type(PollutionDPGSolution), intent(out) :: solution
    type(PollutionDPGStats), intent(out) :: stats
    integer(kind=4), intent(out) :: ierr
-
-   integer(kind=4) :: mpi_ierr
+   real(kind=8), intent(in), optional :: initial_wind(3)
 
    call CleanupPollutionDPGSolution(solution)
    stats = PollutionDPGStats()
-   ierr = POLLUTION_DPG_SUCCESS
-
-   if (MYRANK == 0) then
-      call SolveOnRoot(nelem, adapt_mesh, p_trial, c_trial, p_test, c_test, &
-                       steps, dt, domain_length, diffusion, wind_function, &
-                       source, source_min, source_max, output_resolution, &
-                       write_output, solution, stats, ierr)
-   end if
-
-   call MPI_Bcast(ierr, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
-   if (mpi_ierr /= MPI_SUCCESS) then
-      ierr = POLLUTION_DPG_MPI_ERROR
-      return
-   end if
-   if (ierr /= POLLUTION_DPG_SUCCESS) return
-
-   call BroadcastStats(stats, ierr)
-   if (ierr /= POLLUTION_DPG_SUCCESS) return
-   call BroadcastSolution(solution, ierr)
+   call SolveDistributed(nelem, adapt_mesh, p_trial, c_trial, p_test, &
+                         c_test, steps, dt, domain_length, diffusion, &
+                         wind_function, source, source_min, source_max, &
+                         output_resolution, write_output, solution, stats, &
+                         ierr, initial_wind)
 
 end subroutine SolvePollutionDPG3D
 
+!------------------------------------------------------------------------------
+!> Distributed implementation of the literal three-sweep reference algorithm.
+!------------------------------------------------------------------------------
+subroutine SolveDistributed(nelem, adapt_mesh, p_trial, c_trial, p_test, &
+                            c_test, steps, dt, domain_length, diffusion, &
+                            wind_function, source, source_min, source_max, &
+                            output_resolution, write_output, solution, stats, &
+                            ierr, initial_wind)
+   use ADSS, only: initialize_igrm, MultiStep, Cleanup_data, Cleanup_ADS
+   use Setup, only: ADS_Setup, ADS_compute_data
+   use Interfaces, only: forcing_fun
+   use basis, only: BasisData
+   use projection_engine, only: FormUn
+   use my_mpi, only: GatherFullSolution
+   use parallelism, only: MYRANK, NRPROCX, NRPROCY, NRPROCZ
+   use mpi
+   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+   implicit none
+
+   integer(kind=4), intent(in) :: nelem, p_trial, c_trial, p_test, c_test
+   integer(kind=4), intent(in) :: steps, output_resolution
+   logical, intent(in) :: adapt_mesh, write_output
+   real(kind=8), intent(in) :: dt, domain_length, diffusion(3)
+   real(kind=8), intent(in) :: source_min(3), source_max(3)
+   procedure(WindFunction) :: wind_function
+   procedure(forcing_fun) :: source
+   type(PollutionDPGSolution), intent(out) :: solution
+   type(PollutionDPGStats), intent(out) :: stats
+   integer(kind=4), intent(out) :: ierr
+   real(kind=8), intent(in), optional :: initial_wind(3)
+
+   type(ADS_Setup) :: ads_test, ads_trial
+   type(ADS_compute_data) :: ads_data
+   integer(kind=4) :: degrees_test(3), degrees_trial(3)
+   integer(kind=4) :: continuity_test(3), continuity_trial(3), elements(3)
+   integer(kind=4) :: status, cleanup_status, mpi_ierr, step, axis
+   integer(kind=8) :: trial_dofs, test_dofs
+   real(kind=8) :: mix(4, 3), lhs_mix(4, 3, 3)
+   real(kind=8) :: test_norm_mix(4, 3, 3), alpha_step(7, 3)
+   real(kind=8) :: wind(3), next_wind(3), local_maximum
+   real(kind=8) :: local_scaled_residual, step_scaled_residual
+   real(kind=8), allocatable :: gathered(:, :, :)
+   character(len=64) :: filename
+   logical :: setup_ready
+
+   stats = PollutionDPGStats()
+   ierr = POLLUTION_DPG_SUCCESS
+   setup_ready = .false.
+   call ValidateConfiguration(nelem, p_trial, c_trial, p_test, c_test, &
+                              steps, dt, domain_length, diffusion, &
+                              output_resolution, ierr)
+   if (ierr /= POLLUTION_DPG_SUCCESS) return
+   if (.not. all(ieee_is_finite(source_min)) .or. &
+       .not. all(ieee_is_finite(source_max)) .or. &
+       any(source_max <= source_min)) then
+      ierr = POLLUTION_DPG_INVALID_CONFIGURATION
+      return
+   end if
+
+   trial_dofs = int(p_trial + 1, kind=8) + &
+      int(nelem - 1, kind=8)*int(p_trial - c_trial, kind=8)
+   test_dofs = int(p_test + 1, kind=8) + &
+      int(nelem - 1, kind=8)*int(p_test - c_test, kind=8)
+   if (trial_dofs < int(max(NRPROCX, max(NRPROCY, NRPROCZ)), kind=8) .or. &
+       test_dofs < int(max(NRPROCX, max(NRPROCY, NRPROCZ)), kind=8)) then
+      ierr = POLLUTION_DPG_INVALID_CONFIGURATION
+      return
+   end if
+
+   elements = nelem
+   degrees_test = p_test
+   degrees_trial = p_trial
+   continuity_test = c_test
+   continuity_trial = c_trial
+   call initialize_igrm(elements, degrees_test, continuity_test, &
+                        degrees_trial, continuity_trial, ads_test, ads_trial, &
+                        ads_data, status)
+   if (status /= 0) then
+      ierr = POLLUTION_DPG_MPI_ERROR
+      return
+   end if
+   setup_ready = .true.
+
+   call MapSetupToPhysicalDomain(ads_test, domain_length, adapt_mesh)
+   call MapSetupToPhysicalDomain(ads_trial, domain_length, adapt_mesh)
+   ads_test%tau = 0.5d0*dt
+   ads_trial%tau = 0.5d0*dt
+
+   call InitializeDistributedSolution(ads_trial, domain_length, solution)
+   call ComputeDistributedSourceIntegral(ads_trial, ads_data, source, &
+                                         stats%source_integral, status)
+   if (status /= 0 .or. .not. ieee_is_finite(stats%source_integral)) then
+      ierr = POLLUTION_DPG_SOURCE_ERROR
+      go to 900
+   end if
+
+   if (present(initial_wind)) then
+      wind = initial_wind
+   else
+      wind = wind_function(0.d0)
+   end if
+   if (.not. all(ieee_is_finite(wind))) then
+      ierr = POLLUTION_DPG_INVALID_CONFIGURATION
+      go to 900
+   end if
+
+   if (write_output) then
+      if (MYRANK == 0) &
+         call WritePollutionDPGVTI(solution, 'out_0.vti', output_resolution, status)
+      call MPI_Bcast(status, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+      if (mpi_ierr /= MPI_SUCCESS .or. status /= POLLUTION_DPG_SUCCESS) then
+         ierr = POLLUTION_DPG_IO_ERROR
+         go to 900
+      end if
+   end if
+
+   mix = 0.d0
+   mix(1, :) = 1.d0
+   alpha_step = 0.d0
+   active_half_step = 0.5d0*dt
+   active_diffusion = diffusion
+
+   do step = 1, steps
+      active_wind = wind
+      lhs_mix = 0.d0
+      test_norm_mix = 0.d0
+      do axis = 1, 3
+         lhs_mix(1, axis, :) = 1.d0
+         test_norm_mix(1, axis, :) = 1.d0
+         lhs_mix(:, axis, axis) = &
+            (/1.d0, active_half_step*diffusion(axis), 0.d0, &
+              active_half_step*wind(axis)/)
+         test_norm_mix(:, axis, axis) = (/1.d0, 1.d0, 0.d0, 0.d0/)
+      end do
+
+      call MultiStep(step, mix, source, ads_test, ads_trial, ads_data, 1, &
+                     alpha_step, status, RHS_point=PollutionReferenceRHS, &
+                     lhs_mix=lhs_mix, test_norm_mix=test_norm_mix, &
+                     maximum_scaled_residual=local_scaled_residual)
+      if (status /= 0) then
+         ierr = POLLUTION_DPG_LINEAR_SOLVE_ERROR
+         go to 900
+      end if
+
+      ! MUMPS runs independently on every solving-face rank. Reduce once
+      ! after all nine one-dimensional solves in this three-phase step.
+      call MPI_Allreduce(local_scaled_residual, step_scaled_residual, 1, &
+                         MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, &
+                         mpi_ierr)
+      if (mpi_ierr /= MPI_SUCCESS) then
+         ierr = POLLUTION_DPG_MPI_ERROR
+         go to 900
+      end if
+      if (.not. ieee_is_finite(step_scaled_residual) .or. &
+          step_scaled_residual < 0.d0 .or. &
+          step_scaled_residual > RESIDUAL_TOLERANCE) then
+         ierr = POLLUTION_DPG_RESIDUAL_TOO_LARGE
+         go to 900
+      end if
+      stats%maximum_relative_residual = &
+         max(stats%maximum_relative_residual, step_scaled_residual)
+
+      ! MultiStep reconstructs the first and second intermediate fields on
+      ! entry to stages two and three. Reconstruct the final z-stage field.
+      call FormUn(1, ads_trial, ads_data)
+      call ComputeDistributedDiagnostics(ads_trial, ads_data, stats, status)
+      if (status /= 0) then
+         ierr = POLLUTION_DPG_MPI_ERROR
+         go to 900
+      end if
+
+      local_maximum = maxval(abs(ads_data%FF))
+      call MPI_Allreduce(local_maximum, stats%maximum_abs, 1, &
+                         MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, mpi_ierr)
+      if (mpi_ierr /= MPI_SUCCESS) then
+         ierr = POLLUTION_DPG_MPI_ERROR
+         go to 900
+      end if
+
+      call GatherFullSolution(0, ads_data%FF, gathered, ads_trial%n, &
+                              ads_trial%p, ads_trial%s)
+      if (MYRANK == 0) solution%coefficients = gathered
+      if (allocated(gathered)) deallocate(gathered)
+      call MPI_Bcast(solution%coefficients, size(solution%coefficients), &
+                     MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, mpi_ierr)
+      if (mpi_ierr /= MPI_SUCCESS) then
+         ierr = POLLUTION_DPG_MPI_ERROR
+         go to 900
+      end if
+
+      stats%completed_steps = step
+      stats%time = real(step, kind=8)*dt
+      stats%wind = wind
+      if (.not. ieee_is_finite(stats%l2_norm) .or. &
+          .not. ieee_is_finite(stats%total_mass) .or. &
+          .not. ieee_is_finite(stats%maximum_relative_residual) .or. &
+          .not. all(ieee_is_finite(solution%coefficients))) then
+         ierr = POLLUTION_DPG_LINEAR_SOLVE_ERROR
+         go to 900
+      end if
+
+      if (write_output) then
+         status = POLLUTION_DPG_SUCCESS
+         if (MYRANK == 0) then
+            write (filename, '("out_",I0,".vti")') step
+            call WritePollutionDPGVTI(solution, trim(filename), &
+                                      output_resolution, status)
+         end if
+         call MPI_Bcast(status, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
+         if (mpi_ierr /= MPI_SUCCESS .or. status /= POLLUTION_DPG_SUCCESS) then
+            ierr = POLLUTION_DPG_IO_ERROR
+            go to 900
+         end if
+      end if
+
+      next_wind = wind_function(real(step - 1, kind=8)*dt)
+      if (.not. all(ieee_is_finite(next_wind))) then
+         ierr = POLLUTION_DPG_INVALID_CONFIGURATION
+         go to 900
+      end if
+      wind = next_wind
+   end do
+
+900 continue
+   if (setup_ready) then
+      call Cleanup_data(ads_data, cleanup_status)
+      call Cleanup_ADS(ads_test, cleanup_status)
+      call Cleanup_ADS(ads_trial, cleanup_status)
+   end if
+
+end subroutine SolveDistributed
+
+subroutine MapSetupToPhysicalDomain(ads, domain_length, adapt_x)
+   use Setup, only: ADS_Setup
+   use basis, only: BasisData
+   implicit none
+
+   type(ADS_Setup), intent(inout) :: ads
+   real(kind=8), intent(in) :: domain_length
+   logical, intent(in) :: adapt_x
+   integer(kind=4) :: i
+   real(kind=8) :: coordinate
+
+   do i = lbound(ads%Ux, 1), ubound(ads%Ux, 1)
+      coordinate = ads%Ux(i)
+      if (adapt_x) coordinate = AdaptedUnitCoordinate(coordinate)
+      ads%Ux(i) = domain_length*coordinate
+   end do
+   ads%Uy = domain_length*ads%Uy
+   ads%Uz = domain_length*ads%Uz
+
+   call BasisData(ads%p(1), ads%m(1), ads%Ux, 1, ads%ng(1), &
+                  ads%nelem(1), ads%Ox, ads%Jx, ads%Wx, ads%Xx, ads%NNx)
+   call BasisData(ads%p(2), ads%m(2), ads%Uy, 1, ads%ng(2), &
+                  ads%nelem(2), ads%Oy, ads%Jy, ads%Wy, ads%Xy, ads%NNy)
+   call BasisData(ads%p(3), ads%m(3), ads%Uz, 1, ads%ng(3), &
+                  ads%nelem(3), ads%Oz, ads%Jz, ads%Wz, ads%Xz, ads%NNz)
+
+end subroutine MapSetupToPhysicalDomain
+
+subroutine InitializeDistributedSolution(ads, domain_length, solution)
+   use Setup, only: ADS_Setup
+   implicit none
+
+   type(ADS_Setup), intent(in) :: ads
+   real(kind=8), intent(in) :: domain_length
+   type(PollutionDPGSolution), intent(out) :: solution
+
+   solution%n = ads%n
+   solution%p = ads%p
+   solution%nelem = ads%nelem
+   solution%domain_length = domain_length
+   allocate (solution%Ux(size(ads%Ux)), source=ads%Ux)
+   allocate (solution%Uy(size(ads%Uy)), source=ads%Uy)
+   allocate (solution%Uz(size(ads%Uz)), source=ads%Uz)
+   allocate (solution%coefficients(ads%n(1) + 1, ads%n(2) + 1, &
+                                   ads%n(3) + 1))
+   solution%coefficients = 0.d0
+
+end subroutine InitializeDistributedSolution
+
+!------------------------------------------------------------------------------
+!> Literal RHS used by every directional phase of the C++ reference scheme.
+!------------------------------------------------------------------------------
+subroutine PollutionReferenceRHS(ads, X, k, e, a, du, n, un11, un13, un23, &
+                                 ads_data, J, W, direction, substep, &
+                                 alpha_step, forcing, ret)
+   use Setup, only: ADS_Setup, ADS_compute_data
+   use Interfaces, only: forcing_fun
+   implicit none
+
+   type(ADS_Setup), intent(in) :: ads
+   real(kind=8), intent(in) :: X(3), du(3), J, W
+   integer(kind=4), intent(in) :: k(3), e(3), a(3), n
+   real(kind=8), intent(in) :: un11, un13, un23
+   type(ADS_compute_data), intent(in) :: ads_data
+   integer(kind=4), intent(in) :: direction(3), substep
+   real(kind=8), intent(in) :: alpha_step(7, 3)
+   procedure(forcing_fun) :: forcing
+   real(kind=8), intent(out) :: ret
+   real(kind=8) :: u, v, dv(3), integrand
+   integer(kind=4) :: axis
+
+   select case (substep)
+   case (1)
+      u = un11
+   case (2)
+      u = un13
+   case (3)
+      u = un23
+   case default
+      ret = 0.d0
+      return
+   end select
+
+   v = ads%NNx(0, a(1), k(1), e(1))* &
+       ads%NNy(0, a(2), k(2), e(2))* &
+       ads%NNz(0, a(3), k(3), e(3))
+   dv(1) = ads%NNx(1, a(1), k(1), e(1))* &
+           ads%NNy(0, a(2), k(2), e(2))* &
+           ads%NNz(0, a(3), k(3), e(3))
+   dv(2) = ads%NNx(0, a(1), k(1), e(1))* &
+           ads%NNy(1, a(2), k(2), e(2))* &
+           ads%NNz(0, a(3), k(3), e(3))
+   dv(3) = ads%NNx(0, a(1), k(1), e(1))* &
+           ads%NNy(0, a(2), k(2), e(2))* &
+           ads%NNz(1, a(3), k(3), e(3))
+
+   integrand = u*v + active_half_step*forcing(u, du, X)*v
+   do axis = 1, 3
+      if (direction(axis) == 1) cycle
+      integrand = integrand - active_half_step*( &
+         active_wind(axis)*du(axis)*v + &
+         active_diffusion(axis)*du(axis)*dv(axis))
+   end do
+   ret = J*W*integrand
+
+end subroutine PollutionReferenceRHS
+
+subroutine ComputeDistributedSourceIntegral(ads, ads_data, source, integral, ierr)
+   use Setup, only: ADS_Setup, ADS_compute_data
+   use Interfaces, only: forcing_fun
+   use mpi
+   implicit none
+
+   type(ADS_Setup), intent(in) :: ads
+   type(ADS_compute_data), intent(in) :: ads_data
+   procedure(forcing_fun) :: source
+   real(kind=8), intent(out) :: integral
+   integer(kind=4), intent(out) :: ierr
+   integer(kind=4) :: ex, ey, ez, kx, ky, kz, mpi_ierr
+   real(kind=8) :: local_integral, X(3), zero_gradient(3), weight
+
+   local_integral = 0.d0
+   zero_gradient = 0.d0
+!$OMP PARALLEL DO COLLAPSE(3) DEFAULT(SHARED) &
+!$OMP PRIVATE(ex,ey,ez,kx,ky,kz,X,weight) REDUCTION(+:local_integral) SCHEDULE(STATIC)
+   do ex = ads%mine(1), ads%maxe(1)
+      do ey = ads%mine(2), ads%maxe(2)
+         do ez = ads%mine(3), ads%maxe(3)
+            if (.not. OwnsElement(ads, ex, ey, ez)) cycle
+            do kx = 1, ads%ng(1)
+               do ky = 1, ads%ng(2)
+                  do kz = 1, ads%ng(3)
+                     X = (/ads%Xx(kx, ex), ads%Xy(ky, ey), ads%Xz(kz, ez)/)
+                     weight = ads%Jx(ex)*ads%Jy(ey)*ads%Jz(ez)* &
+                              ads%Wx(kx)*ads%Wy(ky)*ads%Wz(kz)
+                     local_integral = local_integral + &
+                                      weight*source(0.d0, zero_gradient, X)
+                  end do
+               end do
+            end do
+         end do
+      end do
+   end do
+!$OMP END PARALLEL DO
+   call MPI_Allreduce(local_integral, integral, 1, MPI_DOUBLE_PRECISION, &
+                      MPI_SUM, MPI_COMM_WORLD, mpi_ierr)
+   if (mpi_ierr == MPI_SUCCESS) then
+      ierr = 0
+   else
+      ierr = mpi_ierr
+   end if
+
+end subroutine ComputeDistributedSourceIntegral
+
+subroutine ComputeDistributedDiagnostics(ads, ads_data, stats, ierr)
+   use Setup, only: ADS_Setup, ADS_compute_data
+   implicit none
+
+   type(ADS_Setup), intent(in) :: ads
+   type(ADS_compute_data), intent(in) :: ads_data
+   type(PollutionDPGStats), intent(inout) :: stats
+   integer(kind=4), intent(out) :: ierr
+   real(kind=8) :: mass
+
+   call ComputeDistributedMoments(ads, ads_data, 1, stats%directional_l2(1), &
+                                  mass, ierr)
+   if (ierr /= 0) return
+   call ComputeDistributedMoments(ads, ads_data, 2, stats%directional_l2(2), &
+                                  mass, ierr)
+   if (ierr /= 0) return
+   call ComputeDistributedMoments(ads, ads_data, 3, stats%directional_l2(3), &
+                                  stats%total_mass, ierr)
+   stats%l2_norm = stats%directional_l2(3)
+
+end subroutine ComputeDistributedDiagnostics
+
+subroutine ComputeDistributedMoments(ads, ads_data, state, l2_norm, total_mass, ierr)
+   use Setup, only: ADS_Setup, ADS_compute_data
+   use mpi
+   implicit none
+
+   type(ADS_Setup), intent(in) :: ads
+   type(ADS_compute_data), intent(in) :: ads_data
+   integer(kind=4), intent(in) :: state
+   real(kind=8), intent(out) :: l2_norm, total_mass
+   integer(kind=4), intent(out) :: ierr
+   integer(kind=4) :: ex, ey, ez, kx, ky, kz
+   integer(kind=4) :: sx, sy, sz, mpi_ierr
+   real(kind=8) :: value, weight, local_square, local_mass
+   real(kind=8) :: global_values(2), local_values(2)
+
+   local_square = 0.d0
+   local_mass = 0.d0
+!$OMP PARALLEL DO COLLAPSE(3) DEFAULT(SHARED) &
+!$OMP PRIVATE(ex,ey,ez,kx,ky,kz,sx,sy,sz,value,weight) &
+!$OMP REDUCTION(+:local_square,local_mass) SCHEDULE(STATIC)
+   do ex = ads%mine(1), ads%maxe(1)
+      do ey = ads%mine(2), ads%maxe(2)
+         do ez = ads%mine(3), ads%maxe(3)
+            if (.not. OwnsElement(ads, ex, ey, ez)) cycle
+            sx = ex - ads_data%state_mine(1) + 1
+            sy = ey - ads_data%state_mine(2) + 1
+            sz = ez - ads_data%state_mine(3) + 1
+            do kx = 1, ads%ng(1)
+               do ky = 1, ads%ng(2)
+                  do kz = 1, ads%ng(3)
+                     select case (state)
+                     case (1)
+                        value = ads_data%Un13(sx, sy, sz, kx, ky, kz)
+                     case (2)
+                        value = ads_data%Un23(sx, sy, sz, kx, ky, kz)
+                     case default
+                        value = ads_data%Un(sx, sy, sz, kx, ky, kz)
+                     end select
+                     weight = ads%Jx(ex)*ads%Jy(ey)*ads%Jz(ez)* &
+                              ads%Wx(kx)*ads%Wy(ky)*ads%Wz(kz)
+                     local_square = local_square + weight*value*value
+                     local_mass = local_mass + weight*value
+                  end do
+               end do
+            end do
+         end do
+      end do
+   end do
+!$OMP END PARALLEL DO
+   local_values = (/local_square, local_mass/)
+   call MPI_Allreduce(local_values, global_values, 2, MPI_DOUBLE_PRECISION, &
+                      MPI_SUM, MPI_COMM_WORLD, mpi_ierr)
+   ierr = mpi_ierr
+   if (mpi_ierr == MPI_SUCCESS) then
+      l2_norm = sqrt(max(global_values(1), 0.d0))
+      total_mass = global_values(2)
+   else
+      l2_norm = 0.d0
+      total_mass = 0.d0
+   end if
+
+end subroutine ComputeDistributedMoments
+
+logical function OwnsElement(ads, ex, ey, ez) result(owned)
+   use Setup, only: ADS_Setup
+   implicit none
+   type(ADS_Setup), intent(in) :: ads
+   integer(kind=4), intent(in) :: ex, ey, ez
+
+   owned = ads%Ox(ex) >= ads%ibeg(1) - 1 .and. &
+           ads%Ox(ex) <= ads%iend(1) - 1 .and. &
+           ads%Oy(ey) >= ads%ibeg(2) - 1 .and. &
+           ads%Oy(ey) <= ads%iend(2) - 1 .and. &
+           ads%Oz(ez) >= ads%ibeg(3) - 1 .and. &
+           ads%Oz(ez) <= ads%iend(3) - 1
+end function OwnsElement
+
+!------------------------------------------------------------------------------
+! Legacy dense rank-zero implementation retained from the input baseline for
+! historical comparison only.  It is private and has no caller; the public
+! SolvePollutionDPG3D entry point above exclusively executes SolveDistributed.
+!------------------------------------------------------------------------------
 subroutine SolveOnRoot(nelem, adapt_mesh, p_trial, c_trial, p_test, c_test, &
                        steps, dt, domain_length, diffusion, wind_function, &
                        source, source_min, source_max, output_resolution, &
@@ -331,17 +812,15 @@ subroutine ValidateConfiguration(nelem, p_trial, c_trial, p_test, c_test, &
    integer(kind=4), intent(in) :: steps, output_resolution
    real(kind=8), intent(in) :: dt, domain_length, diffusion(3)
    integer(kind=4), intent(out) :: ierr
-   integer(kind=8) :: trial_dofs, test_dofs, trial_entries, mixed_entries
-   integer(kind=8) :: output_points, estimated_work
+   integer(kind=8) :: trial_dofs, test_dofs, trial_entries
+   integer(kind=8) :: output_points
 
    ierr = POLLUTION_DPG_INVALID_CONFIGURATION
    if (nelem <= 0 .or. p_trial < 1 .or. p_test < 1) return
    if (p_trial > MAX_POLYNOMIAL_DEGREE .or. &
        p_test > MAX_POLYNOMIAL_DEGREE) return
-   ! This volume-only formulation is conforming.  Broken C^-1 spaces need
-   ! facet fluxes and trace terms which the upstream prototype does not have.
-   if (c_trial < 0 .or. c_trial > p_trial - 1) return
-   if (c_test < 0 .or. c_test > p_test - 1) return
+   if (c_trial < -1 .or. c_trial > p_trial - 1) return
+   if (c_test < -1 .or. c_test > p_test - 1) return
    if (steps <= 0 .or. output_resolution <= 0) return
    if (.not. ieee_is_finite(dt) .or. .not. ieee_is_finite(domain_length)) return
    if (.not. all(ieee_is_finite(diffusion))) return
@@ -357,10 +836,6 @@ subroutine ValidateConfiguration(nelem, p_trial, c_trial, p_test, c_test, &
       ierr = POLLUTION_DPG_SYSTEM_TOO_LARGE
       return
    end if
-   if (test_dofs > MAX_TENSOR_ENTRIES/test_dofs) then
-      ierr = POLLUTION_DPG_SYSTEM_TOO_LARGE
-      return
-   end if
    if (trial_dofs > MAX_TENSOR_ENTRIES/trial_dofs) then
       ierr = POLLUTION_DPG_SYSTEM_TOO_LARGE
       return
@@ -372,21 +847,6 @@ subroutine ValidateConfiguration(nelem, p_trial, c_trial, p_test, c_test, &
    end if
    trial_entries = trial_entries*trial_dofs
    if (trial_entries > MAX_TENSOR_ENTRIES) then
-      ierr = POLLUTION_DPG_SYSTEM_TOO_LARGE
-      return
-   end if
-   if (test_dofs > MAX_TENSOR_ENTRIES/trial_dofs) then
-      ierr = POLLUTION_DPG_SYSTEM_TOO_LARGE
-      return
-   end if
-   mixed_entries = test_dofs*trial_dofs
-   if (mixed_entries > MAX_TENSOR_ENTRIES/trial_dofs) then
-      ierr = POLLUTION_DPG_SYSTEM_TOO_LARGE
-      return
-   end if
-   mixed_entries = mixed_entries*trial_dofs
-   estimated_work = 5_8*mixed_entries + 4_8*trial_entries
-   if (estimated_work > MAX_WORK_ENTRIES) then
       ierr = POLLUTION_DPG_SYSTEM_TOO_LARGE
       return
    end if
@@ -1126,6 +1586,64 @@ subroutine EvaluatePollutionDPG(solution, point, value)
    end do
 end subroutine EvaluatePollutionDPG
 
+subroutine EvaluatePollutionDPGWithGradient(solution, point, value, gradient)
+   use basis, only: FindSpan, DersBasisFuns
+   implicit none
+
+   type(PollutionDPGSolution), intent(in) :: solution
+   real(kind=8), intent(in) :: point(3)
+   real(kind=8), intent(out) :: value, gradient(3)
+   real(kind=8) :: bx(0:max(0, min(MAX_POLYNOMIAL_DEGREE, solution%p(1))), 0:1)
+   real(kind=8) :: by(0:max(0, min(MAX_POLYNOMIAL_DEGREE, solution%p(2))), 0:1)
+   real(kind=8) :: bz(0:max(0, min(MAX_POLYNOMIAL_DEGREE, solution%p(3))), 0:1)
+   real(kind=8) :: coordinate(3), coefficient
+   integer(kind=4) :: span_x, span_y, span_z, first_x, first_y, first_z
+   integer(kind=4) :: ax, ay, az, ix, iy, iz
+
+   value = 0.d0
+   gradient = 0.d0
+   if (.not. allocated(solution%coefficients)) return
+   if (.not. allocated(solution%Ux) .or. .not. allocated(solution%Uy) .or. &
+       .not. allocated(solution%Uz)) return
+   if (any(solution%p < 1) .or. &
+       any(solution%p > MAX_POLYNOMIAL_DEGREE)) return
+   if (any(solution%n < solution%p)) return
+
+   coordinate(1) = max(solution%Ux(1), &
+                       min(solution%Ux(size(solution%Ux)), point(1)))
+   coordinate(2) = max(solution%Uy(1), &
+                       min(solution%Uy(size(solution%Uy)), point(2)))
+   coordinate(3) = max(solution%Uz(1), &
+                       min(solution%Uz(size(solution%Uz)), point(3)))
+   span_x = FindSpan(solution%n(1), solution%p(1), coordinate(1), solution%Ux)
+   span_y = FindSpan(solution%n(2), solution%p(2), coordinate(2), solution%Uy)
+   span_z = FindSpan(solution%n(3), solution%p(3), coordinate(3), solution%Uz)
+   call DersBasisFuns(span_x, coordinate(1), solution%p(1), 1, solution%Ux, bx)
+   call DersBasisFuns(span_y, coordinate(2), solution%p(2), 1, solution%Uy, by)
+   call DersBasisFuns(span_z, coordinate(3), solution%p(3), 1, solution%Uz, bz)
+   first_x = span_x - solution%p(1)
+   first_y = span_y - solution%p(2)
+   first_z = span_z - solution%p(3)
+   do az = 0, solution%p(3)
+      iz = first_z + az + 1
+      do ay = 0, solution%p(2)
+         iy = first_y + ay + 1
+         do ax = 0, solution%p(1)
+            ix = first_x + ax + 1
+            coefficient = solution%coefficients(ix, iy, iz)
+            value = value + coefficient*bx(ax, 0)*by(ay, 0)*bz(az, 0)
+            gradient(1) = gradient(1) + &
+               coefficient*bx(ax, 1)*by(ay, 0)*bz(az, 0)
+            gradient(2) = gradient(2) + &
+               coefficient*bx(ax, 0)*by(ay, 1)*bz(az, 0)
+            gradient(3) = gradient(3) + &
+               coefficient*bx(ax, 0)*by(ay, 0)*bz(az, 1)
+         end do
+      end do
+   end do
+
+end subroutine EvaluatePollutionDPGWithGradient
+
 subroutine PrepareEvaluationAxis(n, p, knots, resolution, spacing, &
                                  basis_values, first_dof)
    use basis, only: FindSpan, DersBasisFuns
@@ -1282,7 +1800,7 @@ subroutine BroadcastStats(stats, ierr)
    type(PollutionDPGStats), intent(inout) :: stats
    integer(kind=4), intent(out) :: ierr
    integer(kind=4) :: mpi_ierr, integer_values(1)
-   real(kind=8) :: real_values(10)
+   real(kind=8) :: real_values(12)
 
    integer_values(1) = stats%completed_steps
    real_values = 0.d0
@@ -1293,9 +1811,10 @@ subroutine BroadcastStats(stats, ierr)
    real_values(5) = stats%source_integral
    real_values(6) = stats%maximum_relative_residual
    real_values(7:9) = stats%wind
+   real_values(10:12) = stats%directional_l2
    call MPI_Bcast(integer_values, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, mpi_ierr)
    if (mpi_ierr == MPI_SUCCESS) &
-      call MPI_Bcast(real_values, 10, MPI_DOUBLE_PRECISION, 0, &
+      call MPI_Bcast(real_values, 12, MPI_DOUBLE_PRECISION, 0, &
                      MPI_COMM_WORLD, mpi_ierr)
    if (mpi_ierr /= MPI_SUCCESS) then
       ierr = POLLUTION_DPG_MPI_ERROR
@@ -1309,6 +1828,7 @@ subroutine BroadcastStats(stats, ierr)
    stats%source_integral = real_values(5)
    stats%maximum_relative_residual = real_values(6)
    stats%wind = real_values(7:9)
+   stats%directional_l2 = real_values(10:12)
    ierr = POLLUTION_DPG_SUCCESS
 
 end subroutine BroadcastStats

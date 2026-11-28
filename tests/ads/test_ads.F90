@@ -24,6 +24,7 @@ program test_ads
       call test_substep_success_path()
       call test_substep_uses_mass_mix_in_second_solve()
       call test_substep_uses_mass_mix_in_third_solve()
+      call test_substep_forwards_test_norm_mix()
       call test_step_success_publishes_numeric_result()
       call test_step_forwards_rhs_point()
       call test_step_preserves_error_and_cleans_transients()
@@ -198,6 +199,60 @@ contains
 
       call assert_true(label, contract_matches)
    end subroutine verify_substep_mass_mix_position
+
+
+   subroutine test_substep_forwards_test_norm_mix()
+      integer(kind=4), parameter :: abc(3, 3) = reshape((/ &
+         3, 1, 2,  2, 1, 3,  1, 2, 3 /), (/3, 3/))
+      type(ADS_Setup) :: ads
+      type(ADS_compute_data) :: data
+      real(kind=8) :: mix(4), alpha_step(7, 3)
+      real(kind=8) :: lhs_mix(4, 3), test_norm_mix(4, 3)
+      real(kind=8) :: expected_mixA(4), expected_mixB(4)
+      integer(kind=4) :: axis, call_index, coefficient, direction(3), status
+      logical :: contract_matches
+
+      call initialize_setup_stub(ads)
+      call allocate_directional_buffers(data, ads%s)
+      mix = -999.0d0
+      alpha_step = 1.0d0
+      direction = (/0, 1, 0/)
+      do axis = 1, 3
+         do coefficient = 1, 4
+            lhs_mix(coefficient, axis) = &
+               real(100*axis + coefficient, kind=8)
+            test_norm_mix(coefficient, axis) = &
+               real(1000 + 100*axis + coefficient, kind=8)
+         end do
+      end do
+      call reset_workflow_spy()
+
+      call Sub_Step(ads, ads, 1, mix, direction, 1, abc, 1, &
+                    alpha_step, forcing, data, status, lhs_mix=lhs_mix, &
+                    test_norm_mix=test_norm_mix)
+
+      contract_matches = status == 0 .and. solve_call_count == 3
+      do call_index = 1, 3
+         axis = abc(1, call_index)
+         expected_mixA = lhs_mix(:, axis)
+         expected_mixB = lhs_mix(:, axis)
+         if (direction(axis) == 1) then
+            expected_mixA = test_norm_mix(:, axis)
+            expected_mixB = transposed_coupling_mix(expected_mixB)
+         end if
+         contract_matches = contract_matches .and. &
+            all(recorded_solve_axes(:, call_index) == abc(:, call_index))
+         contract_matches = contract_matches .and. &
+            all(recorded_solve_mixA(:, call_index) == expected_mixA)
+         contract_matches = contract_matches .and. &
+            all(recorded_solve_mixB(:, call_index) == expected_mixB)
+         contract_matches = contract_matches .and. &
+            all(recorded_solve_mixBT(:, call_index) == lhs_mix(:, axis))
+      end do
+
+      call assert_true('Sub_Step forwards test_norm_mix only to the active Gram solve', &
+                       contract_matches)
+   end subroutine test_substep_forwards_test_norm_mix
 
 
    subroutine test_step_success_publishes_numeric_result()
@@ -401,7 +456,7 @@ contains
    subroutine test_multistep_recovers_after_error()
       type(ADS_Setup) :: ads_test, ads_trial
       type(ADS_compute_data) :: data
-      real(kind=8) :: mix(4, 3), alpha_step(7, 3)
+      real(kind=8) :: mix(4, 3), alpha_step(7, 3), maximum_scaled_residual
       integer(kind=4) :: status
 
       call initialize_setup_stub(ads_test)
@@ -411,7 +466,8 @@ contains
       call reset_workflow_spy()
 
       call MultiStep(12, mix, forcing, ads_test, ads_trial, data, 3, &
-                     alpha_step, status)
+                     alpha_step, status, &
+                     maximum_scaled_residual=maximum_scaled_residual)
 
       call assert_true('MultiStep remains reusable after an earlier injected error', &
                        status == 0 .and. solve_call_count == 9)
@@ -422,13 +478,16 @@ contains
                        allocated(data%FF) .and. allocated(data%FFt))
       call assert_true('Successful MultiStep publishes the ninth solve result', &
                        all(data%FF == 9.0d0) .and. all(data%FFt == 9.0d0))
+      call assert_true('MultiStep propagates the maximum scaled solve residual', &
+                       maximum_scaled_residual == 9.d-12)
    end subroutine test_multistep_recovers_after_error
 
 
    subroutine test_multistep_forwards_rhs_point_and_lhs_mix()
       type(ADS_Setup) :: ads_test, ads_trial
       type(ADS_compute_data) :: data
-      real(kind=8) :: mix(4, 3), alpha_step(7, 3), lhs_mix(4, 3, 3)
+      real(kind=8) :: mix(4, 3), alpha_step(7, 3)
+      real(kind=8) :: lhs_mix(4, 3, 3), test_norm_mix(4, 3, 3)
       integer(kind=4) :: axis, coefficient, status, substep
 
       call initialize_setup_stub(ads_test)
@@ -440,6 +499,8 @@ contains
             do coefficient = 1, 4
                lhs_mix(coefficient, axis, substep) = &
                   real(100*substep + 10*axis + coefficient, kind=8)
+               test_norm_mix(coefficient, axis, substep) = &
+                  real(1000*substep + 100*axis + coefficient, kind=8)
             end do
          end do
       end do
@@ -447,15 +508,15 @@ contains
 
       call MultiStep(15, mix, forcing, ads_test, ads_trial, data, 4, &
                      alpha_step, status, RHS_point=custom_rhs_point, &
-                     lhs_mix=lhs_mix)
+                     lhs_mix=lhs_mix, test_norm_mix=test_norm_mix)
 
       call assert_true('MultiStep forwards RHS_point through all three assemblies', &
                        status == 0 .and. form_rhs_call_count == 3 .and. &
                        all(recorded_rhs_point_present))
       call assert_true('MultiStep forwards the exact RHS_point callback', &
                        all(recorded_rhs_point_value == (/1001.0d0, 1002.0d0, 1003.0d0/)))
-      call assert_true('MultiStep forwards exact directional LHS coefficients', &
-                       multistep_lhs_contract_matches(lhs_mix))
+      call assert_true('MultiStep forwards exact LHS and test-norm coefficients', &
+                       multistep_mix_contract_matches(lhs_mix, test_norm_mix))
    end subroutine test_multistep_forwards_rhs_point_and_lhs_mix
 
 
@@ -536,13 +597,14 @@ contains
    end function three_solve_contract_matches
 
 
-   logical function multistep_lhs_contract_matches(lhs_mix) result(matches)
+   logical function multistep_mix_contract_matches(lhs_mix, test_norm_mix) &
+      result(matches)
       real(kind=8), intent(in) :: lhs_mix(4, 3, 3)
+      real(kind=8), intent(in) :: test_norm_mix(4, 3, 3)
       integer(kind=4), parameter :: expected_axes(3, 9) = reshape((/ &
          1, 2, 3,  2, 1, 3,  3, 1, 2, &
          2, 1, 3,  3, 1, 2,  1, 2, 3, &
          3, 1, 2,  1, 2, 3,  2, 1, 3 /), (/3, 9/))
-      real(kind=8), parameter :: mass_mix(4) = (/1.0d0, 0.0d0, 0.0d0, 0.0d0/)
       integer(kind=4) :: axis, call_index, substep
       real(kind=8) :: expected_mixB(4)
 
@@ -565,14 +627,15 @@ contains
             matches = matches .and. all(recorded_solve_mixBT(:, call_index) == &
                                         lhs_mix(:, expected_axes(1, call_index), substep))
             if (expected_axes(1, call_index) == substep) then
-               matches = matches .and. all(recorded_solve_mixA(:, call_index) == mass_mix)
+               matches = matches .and. all(recorded_solve_mixA(:, call_index) == &
+                  test_norm_mix(:, expected_axes(1, call_index), substep))
             else
                matches = matches .and. all(recorded_solve_mixA(:, call_index) == &
                                            lhs_mix(:, expected_axes(1, call_index), substep))
             end if
          end do
       end do
-   end function multistep_lhs_contract_matches
+   end function multistep_mix_contract_matches
 
 
    logical function transient_buffers_are_clean(data) result(clean)

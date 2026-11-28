@@ -9,11 +9,15 @@ module mumps_solver
 
 contains
 
-   subroutine SolveOneDirection(RHS, eqnum, n, p, sprsmtrx, ierr)
+   subroutine SolveOneDirection(RHS, eqnum, n, p, sprsmtrx, ierr, &
+                                maximum_scaled_residual)
       real(kind=8), intent(inout) :: RHS(:, :)
       integer(kind=4), intent(in) :: eqnum, n, p
       type(sparse_matrix), pointer, intent(in) :: sprsmtrx
       integer(kind=4), intent(out) :: ierr
+      real(kind=8), intent(out), optional :: maximum_scaled_residual
+
+      if (present(maximum_scaled_residual)) maximum_scaled_residual = 0.d0
 
       solve_calls = solve_calls + 1
       solve_contract_ok = solve_contract_ok .and. &
@@ -37,6 +41,8 @@ contains
       if (ierr /= 0) return
 
       RHS = 2.d0*RHS
+      if (present(maximum_scaled_residual)) &
+         maximum_scaled_residual = 7.d-9
    end subroutine SolveOneDirection
 
 end module mumps_solver

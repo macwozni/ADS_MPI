@@ -108,6 +108,11 @@ contains
 ! -------
 !> @param[out] ierr
 !> Returned status code.
+!>
+!> @param[out] maximum_scaled_residual
+!> Maximum MUMPS scaled residual on this rank's solving face. Ranks outside
+!> that face return zero; the caller may reduce the value over the process
+!> grid after the complete directional workflow.
 !
 ! Notes:
 ! ------
@@ -116,7 +121,9 @@ contains
 !> `ReorderRHSForY`, and `ReorderRHSForZ`.
 !
 !---------------------------------------------------------------------------
-subroutine solve_problem(ads_test, ads_trial, a, b, c, mixA, mixB, mixBT, direction, igrm, F, F2, Ft, Ft2, ierr)
+subroutine solve_problem(ads_test, ads_trial, a, b, c, mixA, mixB, mixBT, &
+                         direction, igrm, F, F2, Ft, Ft2, ierr, &
+                         maximum_scaled_residual)
       use Setup, ONLY: ADS_Setup
       use sparse
       use mumps_solver, ONLY: SolveOneDirection
@@ -143,6 +150,8 @@ subroutine solve_problem(ads_test, ads_trial, a, b, c, mixA, mixB, mixBT, direct
       real(kind=8), allocatable, dimension(:, :) :: Ft, Ft2
 !> @brief Returned status code.
       integer(kind=4), intent(out) :: ierr
+!> @brief Largest local scaled residual reported by MUMPS.
+      real(kind=8), intent(out), optional :: maximum_scaled_residual
       integer(kind=4), dimension(:), allocatable :: dimensions_test, dimensions_trial ! Size of slices of domain in each dimension
       integer(kind=4), allocatable, dimension(:) :: shifts_test, shifts_trial
       integer(kind=4) :: comm
@@ -156,10 +165,13 @@ subroutine solve_problem(ads_test, ads_trial, a, b, c, mixA, mixB, mixBT, direct
       integer(kind=4) :: system_n
       integer(kind=4) :: trial_owned_a, mixed_owned_a
       integer(kind=4) :: mpi_ierr, solver_ierr
+      real(kind=8) :: local_scaled_residual
       ! real(kind=8) :: time1, time2
       logical :: equ
 
       ierr = 0
+      local_scaled_residual = 0.d0
+      if (present(maximum_scaled_residual)) maximum_scaled_residual = 0.d0
       nullify(sprsmtrx)
 
       !  we have identical test and trial spaces if equ=true in given direction
@@ -328,7 +340,9 @@ subroutine solve_problem(ads_test, ads_trial, a, b, c, mixA, mixB, mixBT, direct
                   write (*, *) 'matrix/Fs size mismatch', sprsmtrx%x, sprsmtrx%y, size(Fs, 1)
                   solver_ierr = MATRIX_SIZE_MISMATCH_ERROR
             else
-                  call SolveOneDirection(Fs, size(Fs, 2), system_n, system_n, sprsmtrx, solver_ierr)
+                  call SolveOneDirection(Fs, size(Fs, 2), system_n, &
+                                         system_n, sprsmtrx, solver_ierr, &
+                                         local_scaled_residual)
             end if
       !     clean buffers
             call clear_matrix(sprsmtrx)
@@ -429,6 +443,8 @@ subroutine solve_problem(ads_test, ads_trial, a, b, c, mixA, mixB, mixBT, direct
 
 900   continue
 
+      if (present(maximum_scaled_residual)) &
+            maximum_scaled_residual = local_scaled_residual
       if (associated(sprsmtrx)) call clear_matrix(sprsmtrx)
 
 end subroutine solve_problem

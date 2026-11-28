@@ -2,7 +2,8 @@
 
 .NOTPARALLEL:
 
-.PHONY: all tests run run-cli run-smoke run-integration run-coverage \
+.PHONY: all tests core-library oracle run run-cli run-smoke run-integration \
+	run-legacy-ads-regression run-coverage \
 	performance-build run-performance run-performance-self-test \
 	validate-performance-paths prepare-performance-root \
 	validate-performance-ownership clean-performance clean
@@ -95,15 +96,22 @@ $(foreach problem,$(PROBLEMS),$(eval $(call DEFINE_DRIVER_BUILD,$(problem))))
 $(ORACLE_OBJ_DIR) $(EXEC_DIR):
 	mkdir -p $@
 
-# Depending on one real driver ensures that the core library and its module
-# files were rebuilt with the exact compiler/configuration used by this suite.
-$(ORACLE_OBJECT): $(ORACLE_SOURCE) $(firstword $(DRIVERS)) GNUmakefile \
+# Build the real core independently so the focused legacy regression does not
+# have to build an unrelated problem driver first.
+core-library:
+	+$(MAKE) --no-print-directory -j1 -C '$(SRC_PATH)' \
+		CONFIG='$(CONFIG_PATH)' BUILD_ROOT='$(BUILD_ROOT_PATH)' \
+		COMPILER='$(MPIFC)' MPIFC='$(MPIFC)' library
+
+$(ORACLE_OBJECT): $(ORACLE_SOURCE) core-library GNUmakefile \
 		$(CONFIG_PATH) | $(ORACLE_OBJ_DIR)
 	$(MPIFC) $(ORACLE_FFLAGS) -c $< -o $@
 
 $(ORACLE_EXECUTABLE): $(ORACLE_OBJECT) | $(EXEC_DIR)
 	$(MPIFC) $(ORACLE_FFLAGS) -o $@ $< \
 		$(BUILD_ROOT_PATH)/LIB/libads.a $(USER_LIB)
+
+oracle: $(ORACLE_EXECUTABLE)
 
 all: $(DRIVERS) $(ORACLE_EXECUTABLE)
 
@@ -123,6 +131,12 @@ run-integration: all
 	MPIEXEC='$(MPIEXEC)' EXEC_DIR='$(abspath $(EXEC_DIR))' \
 		DRIVER_INTEGRATION_TIMEOUT='$(DRIVER_INTEGRATION_TIMEOUT)' \
 		$(PYTHON) ./test_driver_integration.py
+
+run-legacy-ads-regression: oracle
+	env PYTHONDONTWRITEBYTECODE=1 \
+		MPIEXEC='$(MPIEXEC)' EXEC_DIR='$(abspath $(EXEC_DIR))' \
+		DRIVER_INTEGRATION_TIMEOUT='$(DRIVER_INTEGRATION_TIMEOUT)' \
+		$(PYTHON) ./test_driver_integration.py --legacy-ads-only
 
 # Instrumented wall-clock timings are not meaningful.  Coverage executes every
 # functional driver layer and deliberately leaves the release performance gate

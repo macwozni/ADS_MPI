@@ -63,9 +63,14 @@ not rebuild scheme coefficients every step. The lower level
 `ConfigureBackwardEuler3D` routines remain available for callers that need raw
 coefficient tables.
 
-The active iGRM direction keeps the residual-minimization gram block mass-only,
-while the scheme operator is applied through the coupling blocks. This avoids
-singular mixed iGRM stiffness blocks.
+The active iGRM direction uses a mass Gram by default, while the scheme
+operator is applied through the coupling blocks. Problems may supply an
+explicit test-norm mix to `MultiStep`; Pollution uses `M+S` to reproduce the
+reference H1 test norm. Passive directions retain the usual mass operator.
+`MultiStep` can also return the maximum MUMPS `RINFOG(6)` from its local
+solving faces. This is a scaled linear-system residual used to verify the
+direct solves; it is distinct from the mathematical DPG residual norm defined
+by the chosen Gram matrix.
 
 iGRM space compatibility is checked once during problem setup with
 `ValidateIGRMTimeSchemeSpaces`; it is not repeated inside each time-step
@@ -82,10 +87,13 @@ The shared mixed iGRM matrix path used by the scalar problems assumes:
 
 - the test and trial spaces use the same geometric mesh,
 - repeated knots are allowed and do not change the geometric mesh,
-- the test degree is greater than the trial degree.
+- the test space has at least as many basis functions as the trial space.
+
+Mixed operators use `max(p_test,p_trial)+1` quadrature points, so enrichment
+obtained through reduced continuity is also valid when the test polynomial
+degree is not greater than the trial degree.
 
 In other words, the distinct knot locations must match, while knot
-multiplicities may differ. `igrm_stokes` uses its own DG facet assembler and
-therefore permits equal test and trial degrees while retaining different
-continuities. `igrm_pollution` likewise owns its DPG assembly locally and
-accepts independently configured conforming trial/test continuities.
+multiplicities may differ. `igrm_stokes` uses its own DG facet assembler.
+`igrm_pollution` uses the shared mixed directional path with independently
+configured trial/test continuities.

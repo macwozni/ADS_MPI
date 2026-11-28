@@ -176,6 +176,29 @@ contains
    end function numerical_rank
 
 
+   subroutine invert_3x3(matrix, inverse)
+      real(kind=8), intent(in) :: matrix(3, 3)
+      real(kind=8), intent(out) :: inverse(3, 3)
+      real(kind=8) :: determinant
+
+      determinant = &
+         matrix(1, 1)*(matrix(2, 2)*matrix(3, 3) - matrix(2, 3)*matrix(3, 2)) - &
+         matrix(1, 2)*(matrix(2, 1)*matrix(3, 3) - matrix(2, 3)*matrix(3, 1)) + &
+         matrix(1, 3)*(matrix(2, 1)*matrix(3, 2) - matrix(2, 2)*matrix(3, 1))
+
+      inverse(1, 1) = matrix(2, 2)*matrix(3, 3) - matrix(2, 3)*matrix(3, 2)
+      inverse(1, 2) = matrix(1, 3)*matrix(3, 2) - matrix(1, 2)*matrix(3, 3)
+      inverse(1, 3) = matrix(1, 2)*matrix(2, 3) - matrix(1, 3)*matrix(2, 2)
+      inverse(2, 1) = matrix(2, 3)*matrix(3, 1) - matrix(2, 1)*matrix(3, 3)
+      inverse(2, 2) = matrix(1, 1)*matrix(3, 3) - matrix(1, 3)*matrix(3, 1)
+      inverse(2, 3) = matrix(1, 3)*matrix(2, 1) - matrix(1, 1)*matrix(2, 3)
+      inverse(3, 1) = matrix(2, 1)*matrix(3, 2) - matrix(2, 2)*matrix(3, 1)
+      inverse(3, 2) = matrix(1, 2)*matrix(3, 1) - matrix(1, 1)*matrix(3, 2)
+      inverse(3, 3) = matrix(1, 1)*matrix(2, 2) - matrix(1, 2)*matrix(2, 1)
+      inverse = inverse/determinant
+   end subroutine invert_3x3
+
+
    subroutine uniform_linear_expected(nelem, mix, expected)
       integer(kind=4), intent(in) :: nelem
       real(kind=8), intent(in) :: mix(4)
@@ -352,6 +375,51 @@ contains
 
 
    @test
+   subroutine test_large_matches_pollution_dpg_reference_operator()
+      integer(kind=8) :: entries
+      real(kind=8) :: actual_A(3, 3), expected_A(3, 3), expected_B(3, 2)
+      real(kind=8) :: expected_K(2, 2), inverse_A(3, 3), actual_K(2, 2)
+      real(kind=8) :: residual(3), residual_norm_squared, representer(3)
+      real(kind=8), allocatable :: actual(:, :)
+
+      ! Independent symbolic oracle for p_trial=1, p_test=2 on [0,1],
+      ! h=1/2, D=2 and w=3.  The active Gram matrix is M+S and
+      ! B=M+h*D*S+h*w*C, with C_ab=integral V_a U_b'.
+      expected_A(1, :) = (/23.d0/15.d0, -17.d0/30.d0, -19.d0/30.d0/)
+      expected_A(2, :) = (/-17.d0/30.d0, 22.d0/15.d0, -17.d0/30.d0/)
+      expected_A(3, :) = (/-19.d0/30.d0, -17.d0/30.d0, 23.d0/15.d0/)
+      expected_B(1, :) = (/3.d0/4.d0, -5.d0/12.d0/)
+      expected_B(2, :) = (/-1.d0/3.d0, 2.d0/3.d0/)
+      expected_B(3, :) = (/-17.d0/12.d0, 7.d0/4.d0/)
+      expected_K(1, :) = (/25.d0/12.d0, -37.d0/12.d0/)
+      expected_K(2, :) = (/-37.d0/12.d0, 61.d0/12.d0/)
+
+      call assemble_large(U_QUADRATIC, 2, 2, U_LINEAR, 1, 1, 1, &
+                          (/1.d0, 1.d0, 0.d0, 0.d0/), &
+                          (/1.d0, 1.d0, 1.5d0, 0.d0/), &
+                          (/1.d0, 1.d0, 0.d0, 1.5d0/), actual, entries)
+
+      @assertTrue(matrices_near(actual(1:3, 1:3), expected_A))
+      @assertTrue(matrices_near(actual(1:3, 4:5), expected_B))
+      @assertTrue(matrices_near(actual(4:5, 1:3), transpose(expected_B)))
+      @assertTrue(maxval(abs(actual(4:5, 4:5))) == 0.d0)
+
+      actual_A = actual(1:3, 1:3)
+      call invert_3x3(actual_A, inverse_A)
+      actual_K = matmul(transpose(actual(1:3, 4:5)), &
+                        matmul(inverse_A, actual(1:3, 4:5)))
+      @assertTrue(matrices_near(actual_K, expected_K))
+
+      ! For l=(1,2,3) and u=(1,-1), r=l-Bu.  This checks the
+      ! DPG dual norm r^T G^-1 r independently of the MUMPS solve metric.
+      residual = (/-1.d0/6.d0, 3.d0, 37.d0/6.d0/)
+      representer = matmul(inverse_A, residual)
+      residual_norm_squared = dot_product(residual, representer)
+      @assertTrue(abs(residual_norm_squared - 3520.d0/39.d0) <= TOL*(3520.d0/39.d0))
+   end subroutine test_large_matches_pollution_dpg_reference_operator
+
+
+   @test
    subroutine test_large_transposed_coupling_is_symmetric()
       real(kind=8), parameter :: MASS(4) = (/1.d0, 0.d0, 0.d0, 0.d0/)
       real(kind=8), parameter :: COUPLING(4) = (/1.d0, 0.25d0, 2.d0, 3.d0/)
@@ -452,6 +520,41 @@ contains
       @assertTrue(abs(sum(actual(11:12, 1:10)) - 1.d0) <= TOL)
       @assertTrue(maxval(abs(actual(11:12, 11:12))) == 0.d0)
    end subroutine test_large_supports_maximum_test_degree_nine
+
+
+   @test
+   subroutine test_large_uses_higher_trial_degree_for_quadrature()
+      real(kind=8), parameter :: MASS(4) = (/1.d0, 0.d0, 0.d0, 0.d0/)
+      integer(kind=4), parameter :: nelem = 4
+      integer(kind=4) :: actual_nelem, n_test, n_trial, split
+      integer(kind=8) :: entries
+      real(kind=8), allocatable :: actual(:, :), U_test(:), U_trial(:)
+
+      ! The discontinuous linear test space and C^3 quartic trial space
+      ! have the same dimension.  Their first mixed-mass entry is
+      ! integral_0^(1/4) (1-4x)^5 dx = 1/24.  A quadrature order chosen
+      ! only from the lower test degree does not integrate it exactly.
+      n_test = nelem + 1 - 1
+      call PrepareKnot(n_test, 1, 1, -1, U_test, actual_nelem)
+      @assertTrue(actual_nelem == nelem)
+      @assertTrue(n_test == 7)
+
+      n_trial = nelem + 4 - 1
+      call PrepareKnot(n_trial, 4, U_trial, actual_nelem)
+      @assertTrue(actual_nelem == nelem)
+      @assertTrue(n_trial == 7)
+
+      call assemble_large(U_test, 1, n_test, U_trial, 4, n_trial, nelem, &
+                          MASS, MASS, MASS, actual, entries)
+
+      split = n_test + 1
+      @assertTrue(all(shape(actual) == (/16, 16/)))
+      @assertTrue(all(ieee_is_finite(actual)))
+      @assertTrue(abs(actual(1, split + 1) - 1.d0/24.d0) <= TOL)
+      @assertTrue(abs(actual(split + 1, 1) - 1.d0/24.d0) <= TOL)
+      @assertTrue(maxval(abs(actual - transpose(actual))) <= TOL)
+      @assertTrue(maxval(abs(actual(split + 1:, split + 1:))) == 0.d0)
+   end subroutine test_large_uses_higher_trial_degree_for_quadrature
 
 
    @test

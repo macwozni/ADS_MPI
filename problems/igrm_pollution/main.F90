@@ -7,13 +7,15 @@ program main
    use input_data, only: InitializeParameters, nelem, adapt_mesh, p_trial, &
                          c_trial, p_test, c_test, steps, procx, procy, procz, &
                          output_resolution, TIME_STEP, DOMAIN_LENGTH, &
-                         DIFFUSION, SOURCE_CENTER, SOURCE_RADIUS, wind_at_time
+                         DIFFUSION, SOURCE_CENTER, SOURCE_RADIUS, INITIAL_WIND, &
+                         wind_at_time
    use parallelism, only: MYRANK, InitializeParallelism, Cleanup_Parallelism, &
                           AbortOnError
    use pollution_dpg_solver, only: PollutionDPGSolution, PollutionDPGStats, &
                                    SolvePollutionDPG3D, &
                                    CleanupPollutionDPGSolution
    use RHS_fun, only: forcing
+   use communicators, only: CreateCommunicators, Cleanup_Communicators
 
    implicit none
 
@@ -25,6 +27,8 @@ program main
    call InitializeParameters
    call InitializeParallelism(procx, procy, procz, ierr)
    call AbortOnError(ierr, 'parallel initialization')
+   call CreateCommunicators(ierr)
+   call AbortOnError(ierr, 'directional communicator initialization')
 
    source_min = SOURCE_CENTER - SOURCE_RADIUS
    source_max = SOURCE_CENTER + SOURCE_RADIUS
@@ -32,7 +36,7 @@ program main
                             c_test, steps, TIME_STEP, DOMAIN_LENGTH, &
                             DIFFUSION, wind_at_time, forcing, source_min, &
                             source_max, output_resolution, .true., solution, &
-                            stats, ierr)
+                            stats, ierr, initial_wind=INITIAL_WIND)
    call AbortOnError(ierr, 'iGRM pollution solve')
 
    if (MYRANK == 0) then
@@ -46,12 +50,15 @@ program main
                                stats%total_mass
       write (*, '(A,ES24.16)') 'iGRM pollution maximum coefficient abs: ', &
                                stats%maximum_abs
-      write (*, '(A,ES24.16)') 'iGRM pollution relative residual: ', &
+      write (*, '(A,ES24.16)') 'iGRM pollution max scaled solve residual: ', &
                                stats%maximum_relative_residual
       write (*, '(A,3(ES24.16,1X))') 'iGRM pollution wind: ', stats%wind
+      write (*, '(A,3(ES24.16,1X))') 'iGRM pollution directional L2: ', &
+                                    stats%directional_l2
    end if
 
    call CleanupPollutionDPGSolution(solution)
+   call Cleanup_Communicators(cleanup_ierr)
    call Cleanup_Parallelism(cleanup_ierr)
 
 end program main

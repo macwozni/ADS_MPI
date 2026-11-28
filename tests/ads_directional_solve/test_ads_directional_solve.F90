@@ -114,6 +114,7 @@ contains
       real(kind=8), allocatable :: F_before(:, :), Ft_before(:, :)
       real(kind=8), allocatable :: expected_F2(:, :), expected_Ft2(:, :)
       real(kind=8), allocatable :: expected_packed(:, :)
+      real(kind=8) :: maximum_scaled_residual
       logical :: equ, local_ok
 
       call axis_orders(a, b, c, current_order, next_order)
@@ -153,7 +154,7 @@ contains
       solve_ierr = -1
       call solve_problem(ads_test, ads_trial, a, b, c, mixA, mixB, mixBT, &
                          selected_direction, igrm, F, F2, Ft, Ft2, &
-                         solve_ierr)
+                         solve_ierr, maximum_scaled_residual)
 
       local_ok = solve_ierr == 0
       local_ok = local_ok .and. exact_array(F, F_before)
@@ -177,6 +178,14 @@ contains
       local_ok = compute_calls == expected_local_calls .and. &
                  solve_calls == expected_local_calls
       call assert_global(case_label//' solves only on the processor face', &
+                         local_ok, failure_count)
+
+      if (axis_rank(a) == 0) then
+         local_ok = maximum_scaled_residual == 7.d-9
+      else
+         local_ok = maximum_scaled_residual == 0.d0
+      end if
+      call assert_global(case_label//' returns the local face residual', &
                          local_ok, failure_count)
    end subroutine exercise_direction
 

@@ -29,6 +29,7 @@ module ads_lifecycle
 
    private
    public :: initialize
+   public :: initialize_igrm
    public :: initialize_setup
    public :: ComputeDecomposition
    public :: AllocateADSdata
@@ -130,17 +131,53 @@ subroutine initialize(nelem, p_test, p_trial, continuity, ads_test, ads_trial, a
 end subroutine initialize
 
 !---------------------------------------------------------------------------
+!> @brief Initializes independent reduced-continuity test and trial spaces.
+!>
+!> The historical initializer keeps its open-knot semantics.  This entry
+!> point is for iGRM/DPG problems that prescribe the continuity of both
+!> spaces explicitly, including discontinuous (C^-1) element spaces.
+!---------------------------------------------------------------------------
+subroutine initialize_igrm(nelem, p_test, c_test, p_trial, c_trial, &
+                           ads_test, ads_trial, ads_data, mierr)
+      use Setup, ONLY: ADS_Setup, ADS_compute_data
+      implicit none
+      integer(kind=4), intent(in), dimension(3) :: nelem
+      integer(kind=4), intent(in), dimension(3) :: p_test, c_test
+      integer(kind=4), intent(in), dimension(3) :: p_trial, c_trial
+      type(ADS_setup), intent(out) :: ads_test, ads_trial
+      type(ADS_compute_data), intent(out) :: ads_data
+      integer(kind=4), intent(out) :: mierr
+      integer(kind=4), dimension(3) :: n_test, n_trial
+      integer(kind=4), dimension(3) :: ng_test, ng_trial
+
+      n_test = nelem + p_test - 1
+      n_trial = nelem + p_trial - 1
+      ng_test = max(p_test, p_trial) + 1
+      ng_trial = ng_test
+
+      call initialize_setup(n_test, p_test, c_test, ng_test, ads_test, &
+                            mierr, .true.)
+      if (mierr /= 0) return
+      call initialize_setup(n_trial, p_trial, c_trial, ng_trial, ads_trial, &
+                            mierr, .true.)
+      if (mierr /= 0) return
+      call AllocateADSdata(ads_test, ads_trial, ads_data, mierr)
+
+end subroutine initialize_igrm
+
+!---------------------------------------------------------------------------
 !
 ! DESCRIPTION:
 !> @brief Initializes a single ADS setup structure, including knot
 !> vectors, decomposition metadata, and basis tables.
 !>
 !> @details
-!> This routine prepares three open knot vectors, allocates the static
-!> storage associated with the ADS setup, stores spline-space metadata,
-!> computes the process-local domain decomposition, and precomputes
-!> basis-function values and first derivatives at quadrature points by
-!> calling \ref BasisData in each direction.
+!> This routine prepares three open or explicitly reduced-continuity knot
+!> vectors, allocates the static storage associated with the ADS setup,
+!> stores spline-space metadata, computes the process-local domain
+!> decomposition, and precomputes basis-function values and first
+!> derivatives at quadrature points by calling \ref BasisData in each
+!> direction.
 !>
 !> The resulting setup structure contains:
 !> - knot vectors,
@@ -162,6 +199,10 @@ end subroutine initialize
 !>
 !> @param[in] ng
 !> Numbers of quadrature points in the three directions.
+!>
+!> @param[in] use_continuity
+!> Optional switch selecting knot repetition from \p continuity. If absent
+!> or false, the historical open-knot construction is retained.
 !
 ! Output:
 ! -------
@@ -174,8 +215,9 @@ end subroutine initialize
 ! Notes:
 ! ------
 !> @note
-!> The current implementation accepts \p continuity in the interface but
-!> does not use it explicitly in the body of the routine.
+!> With \p use_continuity true, internal knots are repeated at every
+!> element boundary and the resulting basis count may exceed the input
+!> open-space count. The setup stores that actual count.
 !
 !> @warning
 !> The routine stops execution if the number of degrees of freedom in any
@@ -183,7 +225,7 @@ end subroutine initialize
 !> direction. Empty ownership ranges are not supported.
 !
 !---------------------------------------------------------------------------
-subroutine initialize_setup(n, p, continuity, ng, ads, mierr)
+subroutine initialize_setup(n, p, continuity, ng, ads, mierr, use_continuity)
       use ISO_FORTRAN_ENV, ONLY: ERROR_UNIT
       use Setup, ONLY: ADS_Setup, ADS_compute_data
       use parallelism, ONLY: MYRANK, NRPROCX, NRPROCY, NRPROCZ
@@ -203,25 +245,51 @@ subroutine initialize_setup(n, p, continuity, ng, ads, mierr)
       type(ADS_setup), intent(out) :: ads
 !> @brief Returned status code.
       integer(kind=4), intent(out) :: mierr
+      logical, intent(in), optional :: use_continuity
       integer(kind=4) :: ierr
-      integer(kind=4), dimension(3) :: nelem
+      integer(kind=4), dimension(3) :: nelem, actual_n
       real(kind=8), allocatable, dimension(:) :: Ux
       real(kind=8), allocatable, dimension(:) :: Uy
       real(kind=8), allocatable, dimension(:) :: Uz
 
-      call PrepareKnot(n(1), p(1), Ux, nelem(1))
-      call PrepareKnot(n(2), p(2), Uy, nelem(2))
-      call PrepareKnot(n(3), p(3), Uz, nelem(3))
+      actual_n = n
+      if (present(use_continuity)) then
+            if (use_continuity) then
+                  call PrepareKnot(actual_n(1), p(1), 1, continuity(1), Ux, nelem(1))
+                  call PrepareKnot(actual_n(2), p(2), 1, continuity(2), Uy, nelem(2))
+                  call PrepareKnot(actual_n(3), p(3), 1, continuity(3), Uz, nelem(3))
+            else
+                  call PrepareKnot(actual_n(1), p(1), Ux, nelem(1))
+                  call PrepareKnot(actual_n(2), p(2), Uy, nelem(2))
+                  call PrepareKnot(actual_n(3), p(3), Uz, nelem(3))
+            end if
+      else
+            call PrepareKnot(actual_n(1), p(1), Ux, nelem(1))
+            call PrepareKnot(actual_n(2), p(2), Uy, nelem(2))
+            call PrepareKnot(actual_n(3), p(3), Uz, nelem(3))
+      end if
 
-      call AllocateADS(n, nelem, p, ng, ads)
+      call AllocateADS(actual_n, nelem, p, ng, ads)
 
       call move_alloc(Ux, ads%Ux)
       call move_alloc(Uy, ads%Uy)
       call move_alloc(Uz, ads%Uz)
 
       ads%p = p ! order
-      ads%n = n ! intervals
+      ads%n = actual_n ! intervals
       ads%tau = 0.d0
+      ads%nelem = nelem
+      ads%m = ads%n + ads%p + 1
+      ads%ng = ng
+
+      ! Basis offsets are needed to determine element overlap when internal
+      ! knots are repeated.  Compute them before the distributed ranges.
+      call BasisData(ads%p(1), ads%m(1), ads%Ux, 1, ads%ng(1), &
+                        ads%nelem(1), ads%Ox, ads%Jx, ads%Wx, ads%Xx, ads%NNx)
+      call BasisData(ads%p(2), ads%m(2), ads%Uy, 1, ads%ng(2), &
+                        ads%nelem(2), ads%Oy, ads%Jy, ads%Wy, ads%Xy, ads%NNy)
+      call BasisData(ads%p(3), ads%m(3), ads%Uz, 1, ads%ng(3), &
+                        ads%nelem(3), ads%Oz, ads%Jz, ads%Wz, ads%Xz, ads%NNz)
 
       call mpi_barrier(MPI_COMM_WORLD, ierr)
 
@@ -235,8 +303,8 @@ subroutine initialize_setup(n, p, continuity, ng, ads, mierr)
             'size of Ux', n(1) + p2(1) + 2, 'size of Uy', n(2) + p2(2) + 2, 'size of Uz', n(3) + p2(3) + 2
 #endif
 
-      if (n(1) < NRPROCX - 1 .or. n(2) < NRPROCY - 1 .or. &
-          n(3) < NRPROCZ - 1) then
+      if (actual_n(1) < NRPROCX - 1 .or. actual_n(2) < NRPROCY - 1 .or. &
+          actual_n(3) < NRPROCZ - 1) then
             if (MYRANK == 0) then
                   write (ERROR_UNIT, *) &
                      'Number of degrees of freedom smaller than number of processors'
@@ -268,19 +336,7 @@ subroutine initialize_setup(n, p, continuity, ng, ads, mierr)
             ads%iend)
 #endif
 
-      ads%nelem = nelem
       mierr = 0
-
-      ads%m = ads%n+ads%p+1
-
-      ads%ng = ng
-
-      call BasisData(ads%p(1), ads%m(1), ads%Ux, 1, ads%ng(1), &
-                        ads%nelem(1), ads%Ox, ads%Jx, ads%Wx, ads%Xx, ads%NNx)
-      call BasisData(ads%p(2), ads%m(2), ads%Uy, 1, ads%ng(2), &
-                        ads%nelem(2), ads%Oy, ads%Jy, ads%Wy, ads%Xy, ads%NNy)
-      call BasisData(ads%p(3), ads%m(3), ads%Uz, 1, ads%ng(3), &
-                        ads%nelem(3), ads%Oz, ads%Jz, ads%Wz, ads%Xz, ads%NNz)
 
       ads%lnelem = ads%maxe - ads%mine + 1
 
@@ -338,6 +394,16 @@ subroutine ComputeDecomposition(ads)
       call ComputeEndpoints(MYRANKZ, NRPROCZ, ads%n(3), ads%p(3), ads%nrcpp(3), ads%ibeg(3), &
                               ads%iend(3), ads%mine(3), ads%maxe(3))
 
+      ! ComputeEndpoints' historical element formula assumes simple internal
+      ! knots.  Derive overlap from the actual support offsets so repeated
+      ! knots (reduced continuity) retain the correct geometric element set.
+      call FindElementRange(ads%Ox, ads%p(1), ads%ibeg(1), ads%iend(1), &
+                            ads%mine(1), ads%maxe(1))
+      call FindElementRange(ads%Oy, ads%p(2), ads%ibeg(2), ads%iend(2), &
+                            ads%mine(2), ads%maxe(2))
+      call FindElementRange(ads%Oz, ads%p(3), ads%ibeg(3), ads%iend(3), &
+                            ads%mine(3), ads%maxe(3))
+
       ads%s(1) = ads%iend(1) - ads%ibeg(1) + 1
       ads%s(2) = ads%iend(2) - ads%ibeg(2) + 1
       ads%s(3) = ads%iend(3) - ads%ibeg(3) + 1
@@ -379,6 +445,26 @@ subroutine ComputeDecomposition(ads)
       end do
 
 end subroutine ComputeDecomposition
+
+subroutine FindElementRange(offset, degree, owned_begin, owned_end, &
+                            element_begin, element_end)
+      implicit none
+      integer(kind=4), intent(in) :: offset(:)
+      integer(kind=4), intent(in) :: degree, owned_begin, owned_end
+      integer(kind=4), intent(out) :: element_begin, element_end
+      integer(kind=4) :: e, first_owned, last_owned
+
+      first_owned = owned_begin - 1
+      last_owned = owned_end - 1
+      element_begin = size(offset) + 1
+      element_end = 0
+      do e = 1, size(offset)
+            if (offset(e) + degree < first_owned) cycle
+            if (offset(e) > last_owned) cycle
+            element_begin = min(element_begin, e)
+            element_end = max(element_end, e)
+      end do
+end subroutine FindElementRange
 
 !---------------------------------------------------------------------------
 !

@@ -75,6 +75,10 @@ assert_output "4 1 3 2 3 1 7 1 2 3 100" \
     "$probe" 4 1 3 2 3 1 7 1 2 3
 assert_output "5 0 3 1 3 1 1 2 1 1 100" \
     "$probe" 5 0 3 1 3 1 1 2 1 1
+assert_output "4 0 2 -1 3 0 2 1 1 1 100" \
+    "$probe" 4 0 2 -1 3 0 2 1 1 1
+assert_output "4 0 2 1 3 -1 2 1 1 1 100" \
+    "$probe" 4 0 2 1 3 -1 2 1 1 1
 assert_env_output 4 "4 0 2 1 3 0 2 1 1 1 4" \
     "$probe" "${reference[@]}"
 assert_env_output +7 "4 0 2 1 3 0 2 1 1 1 7" \
@@ -99,16 +103,16 @@ assert_failure "unsupported polynomial degree in iGRM trial space" \
 assert_failure "unsupported polynomial degree in iGRM test space" \
     "$probe" 4 0 2 1 10 0 2 1 1 1
 assert_failure \
-    "trial continuity must be between zero and polynomial degree minus one" \
-    "$probe" 4 0 2 -1 3 0 2 1 1 1
+    "trial continuity must be between minus one and polynomial degree minus one" \
+    "$probe" 4 0 2 -2 3 0 2 1 1 1
 assert_failure \
-    "trial continuity must be between zero and polynomial degree minus one" \
+    "trial continuity must be between minus one and polynomial degree minus one" \
     "$probe" 4 0 2 2 3 0 2 1 1 1
 assert_failure \
-    "test continuity must be between zero and polynomial degree minus one" \
-    "$probe" 4 0 2 1 3 -1 2 1 1 1
+    "test continuity must be between minus one and polynomial degree minus one" \
+    "$probe" 4 0 2 1 3 -2 2 1 1 1
 assert_failure \
-    "test continuity must be between zero and polynomial degree minus one" \
+    "test continuity must be between minus one and polynomial degree minus one" \
     "$probe" 4 0 2 1 3 3 2 1 1 1
 assert_failure "number of time steps must be positive" \
     "$probe" 4 0 2 1 3 0 0 1 1 1
