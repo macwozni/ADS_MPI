@@ -1,3 +1,5 @@
 /_OBJ/
 /test_igrm_stokes_solver
 /test_igrm_stokes_result.vti
+/stokes_vti_analytic_probe
+/stokes_analytic.vti

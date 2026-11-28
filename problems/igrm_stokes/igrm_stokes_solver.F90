@@ -1325,7 +1325,7 @@ subroutine WriteIGRMStokesVTI(solution, path, ierr)
             write (unit_number, '(A)', iostat=io_status) &
                '<VTKFile type="ImageData" version="0.1" byte_order="LittleEndian">'
             if (io_status /= 0) go to 900
-            write (unit_number, '(A,I0,A,I0,A,I0,A,3(ES16.8,1X),A)', &
+            write (unit_number, '(A,I0,A,I0,A,I0,A,3(ES25.16E3,1X),A)', &
                    iostat=io_status) &
                '  <ImageData WholeExtent="0 ', RESOLUTION, ' 0 ', RESOLUTION, &
                ' 0 ', RESOLUTION, '" Origin="0 0 0" Spacing="', &
@@ -1350,7 +1350,7 @@ subroutine WriteIGRMStokesVTI(solution, path, ierr)
                      point(1) = real(ix, kind=8)/real(RESOLUTION, kind=8)
                      call EvaluateIGRMStokes(solution, point, velocity, &
                                              pressure, divergence)
-                     write (unit_number, '(3(ES24.16,1X))', iostat=io_status) &
+                     write (unit_number, '(3(ES25.16E3,1X))', iostat=io_status) &
                         velocity
                      if (io_status /= 0) go to 900
                   end do
@@ -1370,7 +1370,7 @@ subroutine WriteIGRMStokesVTI(solution, path, ierr)
                      point(1) = real(ix, kind=8)/real(RESOLUTION, kind=8)
                      call EvaluateIGRMStokes(solution, point, velocity, &
                                              pressure, divergence)
-                     write (unit_number, '(ES24.16)', iostat=io_status) pressure
+                     write (unit_number, '(ES25.16E3)', iostat=io_status) pressure
                      if (io_status /= 0) go to 900
                   end do
                end do

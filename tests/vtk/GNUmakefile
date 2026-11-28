@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := all
 
-.PHONY: all tests run clean
+.PHONY: all tests run run-vtk-reader clean
 
 SRC_DIR   ?= ../../src
 FC        := gfortran
@@ -38,6 +38,12 @@ tests: all
 run: $(TEST_NAME)
 	./$(TEST_NAME)
 
+run-vtk-reader:
+	VTK_PYTHON='$(VTK_PYTHON)' VTK_RESULTS_JSON='$(VTK_RESULTS_JSON)' \
+		FC='$(FC)' bash ./run_vtk_reader_tests.sh
+
 clean:
 	$(RM) $(OBJS) $(OBJ_DIR)/*.mod $(TEST_NAME)
 	$(RM) vtk_image.vti vtk_single.vti vtk_structured.vts
+	$(RM) vtk_extreme.vti vtk_extreme.vts vtk_large_extent.vti vtk_large_extent.vts
+	$(RM) reader_*.vti reader_*.vts

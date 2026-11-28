@@ -25,6 +25,9 @@ module vtk
 
    implicit none
 
+   integer, parameter, private :: VTK_NO_FREE_UNIT = 1001
+   private :: get_free_unit, open_output_file, write_xml_line
+
 contains
 
 !---------------------------------------------------------------------------
@@ -71,6 +74,7 @@ contains
 !
 !---------------------------------------------------------------------------
 subroutine VtkOutput(filename, vals, params)
+   use ISO_FORTRAN_ENV, ONLY: ERROR_UNIT
    use plot, ONLY: PlotParams
    implicit none
 !> @brief Base name of the output file.
@@ -79,6 +83,29 @@ subroutine VtkOutput(filename, vals, params)
    type(PlotParams), intent(in) :: params
 !> @brief Scalar field values written to the VTK file.
    real(kind=8), intent(in) :: vals(params%resx, params%resy, params%resz)
+   integer :: ierr
+
+   call VtkOutputStatus(filename, vals, params, ierr)
+   if (ierr /= 0) then
+      write (ERROR_UNIT, '(A,1X,A,1X,A,I0)') &
+         'VTK output failed:', trim(filename)//'.vti', 'IOSTAT=', ierr
+   end if
+
+end subroutine VtkOutput
+
+
+!---------------------------------------------------------------------------
+!> @brief Status-returning implementation of \ref VtkOutput.
+!>
+!> @param[out] ierr Zero on success; otherwise the first Fortran I/O status.
+!---------------------------------------------------------------------------
+subroutine VtkOutputStatus(filename, vals, params, ierr)
+   use plot, ONLY: PlotParams
+   implicit none
+   character(len=*), intent(in) :: filename
+   type(PlotParams), intent(in) :: params
+   real(kind=8), intent(in) :: vals(params%resx, params%resy, params%resz)
+   integer, intent(out) :: ierr
 !> @brief Loop counters over the grid directions.
    integer(kind=4) :: ix, iy, iz
 !> @brief Temporary buffers for formatted numeric and extent strings.
@@ -87,70 +114,81 @@ subroutine VtkOutput(filename, vals, params)
    real(kind=8) :: hx, hy, hz
 
 !> @brief Output unit number used for file writing.
-   integer :: outFile = 57
+   integer :: outFile, close_ierr
 
 #ifdef IPRINT
    write (*, *) 'Starting VTK output...'
 #endif
 
-   open (unit=outFile, file=trim(filename)//'.vti', &
-         form='formatted', access='sequential', status='replace', &
-         action='write')
+   ierr = 0
+   call open_output_file(trim(filename)//'.vti', outFile, ierr)
+   if (ierr /= 0) return
 
    ! XML version/root
-   write (outFile, '(A)') '<?xml version="1.0"?>'
-   write (outFile, '(A)') '<VTKFile type="ImageData" version="0.1">'
+   call write_xml_line(outFile, '<?xml version="1.0"?>', ierr)
+   call write_xml_line(outFile, &
+                       '<VTKFile type="ImageData" version="0.1" '// &
+                       'byte_order="LittleEndian">', ierr)
 
    ! Prepare extent (count of parts in each dimension) for later use
    ! Format: "x1 x2 y1 y2 z1 z2"
-   write (extent, '("0 ",(I5)," 0 ",(I5)," 0 ",(I5))') &
+   write (extent, '("0 ",I0," 0 ",I0," 0 ",I0)') &
       params%resx - 1, params%resy - 1, params%resz - 1
-   hx = 0.d0
-   hy = 0.d0
-   hz = 0.d0
+   ! VTK image data needs an invertible index-to-physical transform.  A
+   ! singleton extent never advances along its axis, so a positive unit
+   ! spacing preserves every point coordinate while keeping FindPoint and
+   ! physical-point-to-index conversion well-defined in VTK readers.
+   hx = 1.d0
+   hy = 1.d0
+   hz = 1.d0
    if (params%resx > 1) hx = (params%endx - params%startx)/dble(params%resx - 1)
    if (params%resy > 1) hy = (params%endy - params%starty)/dble(params%resy - 1)
    if (params%resz > 1) hz = (params%endz - params%startz)/dble(params%resz - 1)
-   write (origin, '(3(ES24.16,1X))') params%startx, params%starty, params%startz
-   write (spacing, '(3(ES24.16,1X))') hx, hy, hz
+   write (origin, '(3(ES25.16E3,1X))') &
+      params%startx, params%starty, params%startz
+   write (spacing, '(3(ES25.16E3,1X))') hx, hy, hz
 
    ! Init ImageData structure for whole region
    temp = '  <ImageData WholeExtent="'//trim(extent)
-   write (outFile, '(A)') trim(temp)//'" Origin="'//trim(adjustl(origin))// &
-      '" Spacing="'//trim(adjustl(spacing))//'">'
+   call write_xml_line(outFile, trim(temp)//'" Origin="'//trim(adjustl(origin))// &
+                       '" Spacing="'//trim(adjustl(spacing))//'">', ierr)
 
    ! Region consists of one piece in one file
-   write (outFile, '(A)') '    <Piece Extent="'//trim(extent)//'">'
-   write (outFile, '(A)') '      <PointData Scalars="Result">'
-   write (outFile, '(A)') '        <DataArray Name="Result" type="Float64" format="ascii">'
+   call write_xml_line(outFile, '    <Piece Extent="'//trim(extent)//'">', ierr)
+   call write_xml_line(outFile, '      <PointData Scalars="Result">', ierr)
+   call write_xml_line(outFile, &
+                       '        <DataArray Name="Result" type="Float64" format="ascii">', &
+                       ierr)
 
    ! outFile result values by X, Y and Z axis
 #ifdef IPRINT
    write (*, *) 'Printing data'
 #endif
 
-   do iz = 1, params%resz
+image_values: do iz = 1, params%resz
       do iy = 1, params%resy
          do ix = 1, params%resx
-            write (temp, '(ES24.16)') vals(ix, iy, iz)
-            write (outFile, '(A)') '          '//trim(adjustl(temp))
+            write (temp, '(ES25.16E3)') vals(ix, iy, iz)
+            call write_xml_line(outFile, '          '//trim(adjustl(temp)), ierr)
+            if (ierr /= 0) exit image_values
          end do
       end do
-   end do
+   end do image_values
 
    ! Close all XML nodes
-   write (outFile, '(A)') '        </DataArray>'
-   write (outFile, '(A)') '      </PointData>'
-   write (outFile, '(A)') '    </Piece>'
-   write (outFile, '(A)') '  </ImageData>'
-   write (outFile, '(A)') '</VTKFile>'
+   call write_xml_line(outFile, '        </DataArray>', ierr)
+   call write_xml_line(outFile, '      </PointData>', ierr)
+   call write_xml_line(outFile, '    </Piece>', ierr)
+   call write_xml_line(outFile, '  </ImageData>', ierr)
+   call write_xml_line(outFile, '</VTKFile>', ierr)
 
-   close (outFile)
+   close (outFile, iostat=close_ierr)
+   if (ierr == 0) ierr = close_ierr
 #ifdef IPRINT
-   write (*, *) 'Done with output.'
+   if (ierr == 0) write (*, *) 'Done with output.'
 #endif
 
-end subroutine VtkOutput
+end subroutine VtkOutputStatus
 
 !---------------------------------------------------------------------------
 !
@@ -201,12 +239,13 @@ end subroutine VtkOutput
 !> @note
 !> The file is written in ASCII formatted XML form.
 !
-!> @warning
-!> The VTK data type declared in the XML output is `Float32`, whereas the
-!> input arrays are stored as `real(kind=8)`.
+!> @note
+!> Scalar values and point coordinates are declared as `Float64` and are
+!> written with sufficient decimal precision for `real(kind=8)` input.
 !
 !---------------------------------------------------------------------------
 subroutine VtkStructuredGridOutput(filename, vals, X, Y, Z, params)
+   use ISO_FORTRAN_ENV, ONLY: ERROR_UNIT
    use plot, ONLY: PlotParams
    implicit none
    !> @brief Base name of the output file.
@@ -216,79 +255,171 @@ subroutine VtkStructuredGridOutput(filename, vals, X, Y, Z, params)
    !> @brief Structured-grid coordinates and scalar values.
    real(kind=8), dimension(params%resx, params%resy, params%resz), &
       intent(in) :: X, Y, Z, vals
+   integer :: ierr
+
+   call VtkStructuredGridOutputStatus(filename, vals, X, Y, Z, params, ierr)
+   if (ierr /= 0) then
+      write (ERROR_UNIT, '(A,1X,A,1X,A,I0)') &
+         'VTK output failed:', trim(filename)//'.vts', 'IOSTAT=', ierr
+   end if
+
+end subroutine VtkStructuredGridOutput
+
+
+!---------------------------------------------------------------------------
+!> @brief Status-returning implementation of \ref VtkStructuredGridOutput.
+!>
+!> @param[out] ierr Zero on success; otherwise the first Fortran I/O status.
+!---------------------------------------------------------------------------
+subroutine VtkStructuredGridOutputStatus(filename, vals, X, Y, Z, params, ierr)
+   use plot, ONLY: PlotParams
+   implicit none
+   character(len=*), intent(in) :: filename
+   type(PlotParams), intent(in) :: params
+   real(kind=8), dimension(params%resx, params%resy, params%resz), &
+      intent(in) :: X, Y, Z, vals
+   integer, intent(out) :: ierr
    !> @brief Loop counters over the grid directions.
    integer(kind=4) :: ix, iy, iz
    !> @brief Temporary buffers for formatted numeric and extent strings.
    character(len=200) :: temp, extent
 
    !> @brief Output unit number used for file writing.
-   integer :: outFile = 57
+   integer :: outFile, close_ierr
 
 #ifdef IPRINT
    write (*, *) 'Starting VTK output...'
 #endif
 
-   open (unit=outFile, file=trim(filename)//'.vts', &
-         form='formatted', access='sequential', status='unknown')
+   ierr = 0
+   call open_output_file(trim(filename)//'.vts', outFile, ierr)
+   if (ierr /= 0) return
 
    ! XML version/root
-   write (outFile, '(A)') '<?xml version="1.0"?>'
-   write (outFile, '(A)') '<VTKFile type="StructuredGrid" version="0.1">'
+   call write_xml_line(outFile, '<?xml version="1.0"?>', ierr)
+   call write_xml_line(outFile, &
+                       '<VTKFile type="StructuredGrid" version="0.1" '// &
+                       'byte_order="LittleEndian">', ierr)
 
    ! Prepare extent (count of parts in each dimension) for later use
    ! Rormat: "x1 x2 y1 y2 z1 z2"
-   write (extent, '("0 ",(I5)," 0 ",(I5)," 0 ",(I5))') &
+   write (extent, '("0 ",I0," 0 ",I0," 0 ",I0)') &
       params%resx - 1, params%resy - 1, params%resz - 1
 
-   ! Init ImageData structure for whole region
+   ! Initialize the structured grid for the whole region.  Coordinates are
+   ! supplied explicitly in the Points element below.
    temp = '  <StructuredGrid WholeExtent="'//trim(extent)
-   write (outFile, '(A)') trim(temp)//'" origin="0 0 0" spacing="1 1 1">'
+   call write_xml_line(outFile, trim(temp)//'">', ierr)
 
    ! Region consists of one piece in one file
-   write (outFile, '(A)') '    <Piece Extent="'//trim(extent)//'">'
-   write (outFile, '(A)') '      <PointData Scalars="Result">'
-   write (outFile, '(A)') '        <DataArray Name="Result" type="Float32">'
+   call write_xml_line(outFile, '    <Piece Extent="'//trim(extent)//'">', ierr)
+   call write_xml_line(outFile, '      <PointData Scalars="Result">', ierr)
+   call write_xml_line(outFile, &
+                       '        <DataArray Name="Result" type="Float64" format="ascii">', &
+                       ierr)
 
    ! output result values by X, Y and Z axis
 #ifdef IPRINT
    write (*, *) 'Printing data'
 #endif
 
-   do ix = 1, params%resx
+structured_values: do iz = 1, params%resz
       do iy = 1, params%resy
-         do iz = 1, params%resz
-            write (temp, '(F30.10)') vals(ix, iy, iz)
-            write (outFile, '(A)') '          '//trim(adjustl(temp))
+         do ix = 1, params%resx
+            write (temp, '(ES25.16E3)') vals(ix, iy, iz)
+            call write_xml_line(outFile, '          '//trim(adjustl(temp)), ierr)
+            if (ierr /= 0) exit structured_values
          end do
       end do
-   end do
+   end do structured_values
 
-   write (outFile, '(A)') '        </DataArray>'
-   write (outFile, '(A)') '      </PointData>'
-   write (outFile, '(A)') '      <Points>'
-   write (outFile, '(A)') '        <DataArray type="Float32" NumberOfComponents="3">'
+   call write_xml_line(outFile, '        </DataArray>', ierr)
+   call write_xml_line(outFile, '      </PointData>', ierr)
+   call write_xml_line(outFile, '      <Points>', ierr)
+   call write_xml_line(outFile, &
+                       '        <DataArray type="Float64" NumberOfComponents="3" '// &
+                       'format="ascii">', ierr)
 
    ! outFile result values by X, Y and Z axis
-   do ix = 1, params%resx
+structured_points: do iz = 1, params%resz
       do iy = 1, params%resy
-         do iz = 1, params%resz
-            write (temp, '(3F30.10)') X(ix, iy, iz), Y(ix, iy, iz), Z(ix, iy, iz)
-            write (outFile, '(A)') '          '//trim(adjustl(temp))
+         do ix = 1, params%resx
+            write (temp, '(3(ES25.16E3,1X))') &
+               X(ix, iy, iz), Y(ix, iy, iz), Z(ix, iy, iz)
+            call write_xml_line(outFile, '          '//trim(adjustl(temp)), ierr)
+            if (ierr /= 0) exit structured_points
          end do
       end do
-   end do
+   end do structured_points
 
-   write (outFile, '(A)') '        </DataArray>'
-   write (outFile, '(A)') '      </Points>'
-   write (outFile, '(A)') '    </Piece>'
-   write (outFile, '(A)') '  </StructuredGrid>'
-   write (outFile, '(A)') '</VTKFile>'
+   call write_xml_line(outFile, '        </DataArray>', ierr)
+   call write_xml_line(outFile, '      </Points>', ierr)
+   call write_xml_line(outFile, '    </Piece>', ierr)
+   call write_xml_line(outFile, '  </StructuredGrid>', ierr)
+   call write_xml_line(outFile, '</VTKFile>', ierr)
 
-   close (outFile)
+   close (outFile, iostat=close_ierr)
+   if (ierr == 0) ierr = close_ierr
 #ifdef IPRINT
-   write (*, *) 'Done with output.'
+   if (ierr == 0) write (*, *) 'Done with output.'
 #endif
 
-end subroutine VtkStructuredGridOutput
+end subroutine VtkStructuredGridOutputStatus
+
+
+!---------------------------------------------------------------------------
+!> @brief Returns an unused formatted-I/O unit compatible with Fortran 2003.
+!---------------------------------------------------------------------------
+integer function get_free_unit() result(unit_number)
+   implicit none
+   integer :: candidate, inquire_ierr
+   logical :: opened
+
+   unit_number = -1
+   do candidate = 10, 999
+      inquire (unit=candidate, opened=opened, iostat=inquire_ierr)
+      if (inquire_ierr == 0 .and. .not. opened) then
+         unit_number = candidate
+         return
+      end if
+   end do
+end function get_free_unit
+
+
+!---------------------------------------------------------------------------
+!> @brief Atomically selects a free unit and opens a replacement output file.
+!---------------------------------------------------------------------------
+subroutine open_output_file(path, unit_number, ierr)
+   implicit none
+   character(len=*), intent(in) :: path
+   integer, intent(out) :: unit_number, ierr
+
+   ierr = 0
+!$OMP CRITICAL(vtk_open_file)
+   unit_number = get_free_unit()
+   if (unit_number < 0) then
+      ierr = VTK_NO_FREE_UNIT
+   else
+      open (unit=unit_number, file=path, form='formatted', &
+            access='sequential', status='replace', action='write', iostat=ierr)
+   end if
+!$OMP END CRITICAL(vtk_open_file)
+end subroutine open_output_file
+
+
+!---------------------------------------------------------------------------
+!> @brief Writes one XML record while retaining the first I/O error status.
+!---------------------------------------------------------------------------
+subroutine write_xml_line(unit_number, line, ierr)
+   implicit none
+   integer, intent(in) :: unit_number
+   character(len=*), intent(in) :: line
+   integer, intent(inout) :: ierr
+   integer :: write_ierr
+
+   if (ierr /= 0) return
+   write (unit_number, '(A)', iostat=write_ierr) trim(line)
+   if (write_ierr /= 0) ierr = write_ierr
+end subroutine write_xml_line
 
 end module vtk

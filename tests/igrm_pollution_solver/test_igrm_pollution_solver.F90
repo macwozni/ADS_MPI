@@ -617,7 +617,7 @@ contains
          if (index(line, 'WholeExtent="0 4 0 4 0 4"') > 0) &
             extent_found = .true.
          if (index(line, 'Origin="0 0 0"') > 0) origin_found = .true.
-         if (index(line, '2.5000000000000000E-01') > 0) &
+         if (index(line, '2.5000000000000000E-001') > 0) &
             spacing_found = .true.
          if (index(line, '<DataArray Name="Result"') > 0) then
             array_found = .true.

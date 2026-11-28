@@ -2,8 +2,9 @@ program test_solution_output
    use Setup, only: ADS_Setup
    use parallelism, only: MYRANK
    use mpi, only: MPI_COMM_WORLD, real_bcast_calls, character_bcast_calls, &
-                  bcast_contract_ok, broadcast_filename, reset_mpi_stub, &
-                  real_bcast_error, character_bcast_error
+                  integer_bcast_calls, bcast_contract_ok, broadcast_filename, &
+                  broadcast_write_status, reset_mpi_stub, real_bcast_error, &
+                  character_bcast_error
    use my_mpi, only: gather_calls, captured_gather_root => captured_root, &
                      captured_gather_n => captured_n, &
                      captured_gather_p => captured_p, &
@@ -16,7 +17,7 @@ program test_solution_output
                    captured_uy, captured_uz, captured_coeffs, &
                    spline_plot_calls, reset_plot_stub
    use vtk, only: vtk_calls, vtk_filename, vtk_params, vtk_values, &
-                  reset_vtk_stub
+                  vtk_error, reset_vtk_stub
    use solution_output, only: PrintSolution
    implicit none
 
@@ -37,6 +38,7 @@ program test_solution_output
    if (trim(test_mode) /= 'positive') then
       call test_coefficient_broadcast_failure(ads, part)
       call test_filename_broadcast_failure(ads, part)
+      call test_output_failure(ads, part)
    end if
 
    if (failures == 0) then
@@ -52,18 +54,14 @@ contains
    subroutine prepare_inputs(space, local_part)
       type(ADS_Setup), intent(out) :: space
       real(kind=8), intent(out) :: local_part(2, 4)
-      integer :: i
-
       space%n = (/1, 1, 1/)
       space%p = (/1, 1, 1/)
       space%s = (/2, 2, 2/)
       space%nelem = (/1, 1, 1/)
-      allocate (space%Ux(0:3), space%Uy(0:3), space%Uz(0:3))
-      do i = 0, 3
-         space%Ux(i) = real(100 + i, kind=8)
-         space%Uy(i) = real(200 + i, kind=8)
-         space%Uz(i) = real(300 + i, kind=8)
-      end do
+      allocate (space%Ux(1:4), space%Uy(1:4), space%Uz(1:4))
+      space%Ux = (/-2.d0, -2.d0, 3.d0, 3.d0/)
+      space%Uy = (/1.d0, 1.d0, 5.d0, 5.d0/)
+      space%Uz = (/-4.d0, -4.d0, -1.d0, -1.d0/)
       local_part = reshape((/1.d0, 2.d0, 3.d0, 4.d0, &
                              5.d0, 6.d0, 7.d0, 8.d0/), shape(local_part))
    end subroutine prepare_inputs
@@ -87,8 +85,8 @@ contains
       call assert_true('PrintSolution gathers the exact local block on root', matches)
 
       matches = real_bcast_calls == 1 .and. character_bcast_calls == 1 .and. &
-                bcast_contract_ok
-      call assert_true('PrintSolution broadcasts coefficients and filename exactly once', &
+                integer_bcast_calls == 1 .and. bcast_contract_ok
+      call assert_true('PrintSolution broadcasts coefficients, filename, and output status', &
                        matches)
 
       matches = spline_plot_calls == 1
@@ -98,7 +96,7 @@ contains
       matches = matches .and. all(captured_degree == space%p)
       matches = matches .and. all(captured_plot_n == space%n)
       matches = matches .and. all(captured_nelem == space%nelem)
-      matches = matches .and. params_are_default()
+      matches = matches .and. params_match_spline_domain()
       matches = matches .and. all(captured_ux == space%Ux)
       matches = matches .and. all(captured_uy == space%Uy)
       matches = matches .and. all(captured_uz == space%Uz)
@@ -134,7 +132,8 @@ contains
       call PrintSolution(7, space, local_part)
 
       matches = gather_calls == 1 .and. real_bcast_calls == 1 .and. &
-                character_bcast_calls == 1 .and. bcast_contract_ok
+                character_bcast_calls == 1 .and. integer_bcast_calls == 1 .and. &
+                bcast_contract_ok
       matches = matches .and. spline_plot_calls == 1
       matches = matches .and. trim(captured_filename) == 'step7'
       matches = matches .and. coefficients_match()
@@ -158,6 +157,7 @@ contains
       call PrintSolution(51, space, local_part)
 
       matches = real_bcast_calls == 1 .and. character_bcast_calls == 0
+      matches = matches .and. integer_bcast_calls == 0
       call assert_true('coefficient Bcast failure skips the filename Bcast', matches)
 
       matches = spline_plot_calls == 0 .and. vtk_calls == 0
@@ -177,13 +177,45 @@ contains
       call PrintSolution(52, space, local_part)
 
       matches = real_bcast_calls == 1 .and. character_bcast_calls == 1
-      matches = matches .and. bcast_contract_ok
+      matches = matches .and. integer_bcast_calls == 0 .and. bcast_contract_ok
       call assert_true('filename Bcast fault reaches the expected collective', matches)
 
       matches = spline_plot_calls == 0 .and. vtk_calls == 0
       call assert_true('filename Bcast failure prevents output with partial metadata', &
                        matches)
    end subroutine test_filename_broadcast_failure
+
+
+   subroutine test_output_failure(space, local_part)
+      type(ADS_Setup), intent(in) :: space
+      real(kind=8), intent(in) :: local_part(:, :)
+      integer(kind=4), parameter :: injected_error = 7103
+      integer(kind=4) :: status
+      logical :: matches
+
+      MYRANK = 0
+      call reset_stubs()
+      vtk_error = injected_error
+      status = -1
+      call PrintSolution(53, space, local_part, status)
+
+      matches = spline_plot_calls == 1 .and. vtk_calls == 1 .and. &
+                integer_bcast_calls == 1 .and. bcast_contract_ok
+      call assert_true('VTK write failure still reaches the status collective', matches)
+      call assert_true('VTK write failure reaches the caller exactly', &
+                       status == injected_error)
+
+      MYRANK = 1
+      call reset_stubs()
+      broadcast_filename = 'step53'
+      broadcast_write_status = injected_error
+      status = -1
+      call PrintSolution(53, space, local_part, status)
+      matches = vtk_calls == 0 .and. integer_bcast_calls == 1 .and. &
+                status == injected_error
+      call assert_true('nonroot receives the root VTK write failure', matches)
+      MYRANK = 0
+   end subroutine test_output_failure
 
 
    subroutine reset_stubs()
@@ -213,19 +245,19 @@ contains
    end function coefficients_match
 
 
-   function params_are_default() result(matches)
+   function params_match_spline_domain() result(matches)
       logical :: matches
 
-      matches = captured_params%startx == 0.d0 .and. &
-                captured_params%endx == 1.d0 .and. &
-                captured_params%starty == 0.d0 .and. &
-                captured_params%endy == 1.d0 .and. &
-                captured_params%startz == 0.d0 .and. &
-                captured_params%endz == 1.d0 .and. &
+      matches = captured_params%startx == -2.d0 .and. &
+                captured_params%endx == 3.d0 .and. &
+                captured_params%starty == 1.d0 .and. &
+                captured_params%endy == 5.d0 .and. &
+                captured_params%startz == -4.d0 .and. &
+                captured_params%endz == -1.d0 .and. &
                 captured_params%resx == 31 .and. &
                 captured_params%resy == 31 .and. &
                 captured_params%resz == 31
-   end function params_are_default
+   end function params_match_spline_domain
 
 
    subroutine assert_true(label, condition)

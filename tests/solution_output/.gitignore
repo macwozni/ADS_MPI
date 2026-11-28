@@ -1,3 +1,5 @@
 /_OBJ/
+/_REAL_OBJ/
 /test_solution_output
 /solution_output_error_contract_probe
+/solution_output_mpi_probe

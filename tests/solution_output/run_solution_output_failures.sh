@@ -16,14 +16,19 @@ if [ "$result" -ne 0 ]; then
 fi
 
 build_log=$(mktemp)
-trap 'rm -f "$build_log"' EXIT
+contract_log=$(mktemp)
+trap 'rm -f "$build_log" "$contract_log"' EXIT
 if make --no-print-directory "$contract_target" >"$build_log" 2>&1; then
-    timeout "$limit" "./$contract_target"
+    timeout "$limit" "./$contract_target" >"$contract_log" 2>&1
     result=$?
+    cat "$contract_log"
     if [ "$result" -ne 0 ]; then
         if [ "$result" -eq 124 ]; then
             echo "FAIL: solution-output error-contract probe exceeded timeout $limit"
         fi
+        overall=1
+    elif ! grep -Fq 'VTK output failed: step64.vti IOSTAT=7103' "$contract_log"; then
+        echo 'FAIL: PrintSolution silently ignored a VTK failure without mierr'
         overall=1
     fi
 else

@@ -2,3 +2,7 @@
 /test_igrm_pollution_solver
 /test_igrm_pollution_result.vti
 /test_igrm_pollution_axes.vti
+/pollution_vti_analytic_probe
+/pollution_analytic_0.vti
+/pollution_analytic_1.vti
+/pollution_analytic_2.vti

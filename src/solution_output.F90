@@ -27,6 +27,7 @@ module solution_output
 
    private
    public :: PrintSolution
+   integer(kind=4), save :: vtk_write_status = 0
 
 contains
 
@@ -39,8 +40,9 @@ contains
 !> This routine reconstructs the full spline solution on rank zero using
 !> `GatherFullSolution`, broadcasts the coefficient tensor to all ranks,
 !> prepares a plotting-parameter structure, and delegates MPI-distributed
-!> sampling/export to `SaveSplinePlotMPI`, which writes VTK output via
-!> \ref VtkOutput on rank zero.
+!> sampling/export to `SaveSplinePlotMPI`, which writes VTK output on rank
+!> zero.  The write status is broadcast afterwards so every rank leaves the
+!> collective output path consistently.
 !>
 !> The generated filename has the form `stepNNNN...` derived from the
 !> iteration counter.
@@ -58,10 +60,11 @@ contains
 !
 !---------------------------------------------------------------------------
 subroutine PrintSolution(iter, ads, part, mierr)
+      use ISO_FORTRAN_ENV, ONLY: ERROR_UNIT
       use Setup, ONLY: ADS_Setup
       use parallelism, ONLY: MYRANK
       use plot, ONLY: SaveSplinePlotMPI, PlotParams
-      use vtk, ONLY: VtkOutput
+      use vtk, ONLY: VtkOutputStatus
       use my_mpi, ONLY: GatherFullSolution
       use mpi
       implicit none
@@ -71,7 +74,7 @@ subroutine PrintSolution(iter, ads, part, mierr)
       type(ADS_setup), intent(in) :: ads
 !> @brief Iteration or time-step index.
       integer(kind=4), intent(in) :: iter
-!> @brief Optional status receiving the first MPI broadcast error.
+!> @brief Optional status receiving the first MPI or VTK output error.
       integer(kind=4), intent(out), optional :: mierr
       real(kind=8), allocatable :: solution(:, :, :)
       type(PlotParams) :: params
@@ -79,6 +82,7 @@ subroutine PrintSolution(iter, ads, part, mierr)
       integer(kind=4) :: ierr
 
       if (present(mierr)) mierr = 0
+      vtk_write_status = 0
 
       call GatherFullSolution(0, part, solution, &
                               ads%n, ads%p, ads%s)
@@ -104,14 +108,48 @@ subroutine PrintSolution(iter, ads, part, mierr)
             return
       end if
 
-      params = PlotParams(0.d0, 1.d0, 0.d0, 1.d0, 0.d0, 1.d0, 31, 31, 31)
+      params = PlotParams( &
+         ads%Ux(lbound(ads%Ux, 1) + ads%p(1)), &
+         ads%Ux(lbound(ads%Ux, 1) + ads%n(1) + 1), &
+         ads%Uy(lbound(ads%Uy, 1) + ads%p(2)), &
+         ads%Uy(lbound(ads%Uy, 1) + ads%n(2) + 1), &
+         ads%Uz(lbound(ads%Uz, 1) + ads%p(3)), &
+         ads%Uz(lbound(ads%Uz, 1) + ads%n(3) + 1), &
+         31, 31, 31)
       call SaveSplinePlotMPI(trim(filename), &
                            ads%Ux, ads%p(1), ads%n(1), ads%nelem(1), &
                            ads%Uy, ads%p(2), ads%n(2), ads%nelem(2), &
                            ads%Uz, ads%p(3), ads%n(3), ads%nelem(3), &
                            ! solution, GnuPlotOutput, params, 0, MPI_COMM_WORLD)
-                           solution, VtkOutput, params, 0, MPI_COMM_WORLD)
+                           solution, VtkOutputWithStatus, params, 0, MPI_COMM_WORLD)
+
+      call MPI_Bcast(vtk_write_status, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+      if (ierr /= 0) then
+            if (present(mierr)) mierr = ierr
+            return
+      end if
+      if (vtk_write_status /= 0) then
+            if (present(mierr)) then
+                  mierr = vtk_write_status
+            else if (MYRANK == 0) then
+                  write (ERROR_UNIT, '(A,1X,A,1X,A,I0)') &
+                     'VTK output failed:', trim(filename)//'.vti', &
+                     'IOSTAT=', vtk_write_status
+            end if
+      end if
 
 end subroutine PrintSolution
+
+
+subroutine VtkOutputWithStatus(filename, vals, params)
+      use plot, ONLY: PlotParams
+      use vtk, ONLY: VtkOutputStatus
+      implicit none
+      character(len=*), intent(in) :: filename
+      type(PlotParams), intent(in) :: params
+      real(kind=8), intent(in) :: vals(params%resx, params%resy, params%resz)
+
+      call VtkOutputStatus(filename, vals, params, vtk_write_status)
+end subroutine VtkOutputWithStatus
 
 end module solution_output

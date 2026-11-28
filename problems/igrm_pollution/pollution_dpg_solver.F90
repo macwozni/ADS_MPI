@@ -1220,7 +1220,7 @@ subroutine WritePollutionDPGVTI(solution, path, resolution, ierr)
    write (unit_number, '(A)', iostat=io_status) &
       '<VTKFile type="ImageData" version="0.1" byte_order="LittleEndian">'
    if (io_status /= 0) go to 900
-   write (unit_number, '(A,I0,A,I0,A,I0,A,3(ES24.16,1X),A)', &
+   write (unit_number, '(A,I0,A,I0,A,I0,A,3(ES25.16E3,1X),A)', &
           iostat=io_status) &
       '  <ImageData WholeExtent="0 ', resolution, ' 0 ', resolution, &
       ' 0 ', resolution, '" Origin="0 0 0" Spacing="', &
@@ -1253,7 +1253,7 @@ subroutine WritePollutionDPGVTI(solution, path, resolution, ierr)
                   end do
                end do
             end do
-            write (unit_number, '(ES24.16)', iostat=io_status) value
+            write (unit_number, '(ES25.16E3)', iostat=io_status) value
             if (io_status /= 0) go to 900
          end do
       end do
