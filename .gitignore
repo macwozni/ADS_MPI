@@ -65,3 +65,8 @@ TODO.txt
 # Experimental/local test files
 tests/make.txt
 tests/test_*
+
+
+audit_reports/
+.agents/
+.codex/
