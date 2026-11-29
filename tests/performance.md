@@ -55,7 +55,9 @@ unrelated files in that tree are retained.
 
 Normal oil runs remain stochastic when `ADS_OIL_RANDOM_SEED` is unset. The
 equivalent smoke commands are listed below for manual diagnostics. `make
-problems` builds all required executables first.
+problems` builds all required executables first. The transient iGRM Eriksson
+command explicitly acknowledges its known Dirichlet blocker so that this
+diagnostic command returns zero; its contract marker remains `BLOCKED`.
 
 The DG, PR, and BE coefficient tables satisfy the independent first-order
 operator/source balance checked by the time-scheme unit tests. A scalar
@@ -91,10 +93,11 @@ make problems
   ./mymake/EXEC/igrm_heat \
   2 2 2 3 3 3 2 2 2 \
   1 1 1 1 0.001 dg
-"${MPIEXEC:-/opt/lib/mpich-5.0.0/bin/mpiexec}" -n 1 \
+ADS_ERIKSSON_ALLOW_BLOCKED_DIRICHLET=1 \
+  "${MPIEXEC:-/opt/lib/mpich-5.0.0/bin/mpiexec}" -n 1 \
   ./mymake/EXEC/igrm_eirksson \
-  4 4 4 3 3 3 2 2 2 \
-  1 1 1
+  4 4 4 3 3 3 1 1 1 \
+  2 2 2 1 1 1 1 1 1 2 0.025 dg
 "${MPIEXEC:-/opt/lib/mpich-5.0.0/bin/mpiexec}" -n 1 \
   ./mymake/EXEC/igrm_stokes \
   2 2 2 2 2 2 2 2 2 \

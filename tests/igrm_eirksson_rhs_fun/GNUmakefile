@@ -17,7 +17,7 @@ include $(PFUNIT_ROOT)/include/PFUNIT.mk
 OBJ_DIR := _OBJ
 FFLAGS += $(PFUNIT_EXTRA_FFLAGS)
 FFLAGS += -I. -I$(OBJ_DIR) -I$(SRC_DIR) -I$(PROBLEM_DIR) -J$(OBJ_DIR)
-FFLAGS += -O0 -g -fcheck=all -fbounds-check -finit-real=snan
+FFLAGS += -O0 -g -fcheck=all -fbounds-check -fopenmp -finit-real=snan
 
 STRICT_FFLAGS := -std=f2003 -pedantic -fimplicit-none
 TEST_NAME     := test_igrm_eirksson_rhs_fun
@@ -52,7 +52,7 @@ all: $(TEST_NAME)
 tests: all
 
 run: all
-	./$(TEST_NAME)
+	OMP_DYNAMIC=FALSE OMP_NUM_THREADS=1 ./$(TEST_NAME)
 
 clean:
 	$(RM) *.o *.mod *.smod *.inc $(TEST_NAME).F90 $(TEST_NAME)

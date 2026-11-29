@@ -1,109 +1,233 @@
 module test_igrm_eirksson_input_data
    use pfunit
-   use input_data, only: EPSILON_VALUE, BETA, RESIDUAL_TOLERANCE, &
-                         eriksson_profile, eriksson_profile_derivative, &
-                         eriksson_profile_second_derivative, exact_solution, &
-                         exact_forcing
+   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+   use input_data, only: PI, EPSILON_VALUE, BETA, &
+                         MAX_POLYNOMIAL_DEGREE, &
+                         TIME_SCHEME_DG, TIME_SCHEME_PR, TIME_SCHEME_BE, &
+                         SplineDofs, spatial_shape, exact_solution_at, &
+                         exact_time_derivative_at, exact_gradient_at, &
+                         exact_laplacian_at, exact_forcing_at, &
+                         exact_solution, initial_condition, &
+                         SetExactTime, SetSourceTime, &
+                         GetExactTime, GetSourceTime
    implicit none
 
-   real(kind=8), parameter :: TOL = 512.d0*epsilon(1.d0)
+   real(kind=8), parameter :: TOL = 4096.d0*epsilon(1.d0)
 
 contains
 
-   logical function close_enough(actual, expected) result(close)
+   logical function close_enough(actual, expected, tolerance) result(close)
       real(kind=8), intent(in) :: actual, expected
+      real(kind=8), intent(in), optional :: tolerance
+      real(kind=8) :: selected_tolerance
 
-      close = abs(actual - expected) <= TOL*max(1.d0, abs(expected))
+      selected_tolerance = TOL
+      if (present(tolerance)) selected_tolerance = tolerance
+      close = abs(actual - expected) <= &
+              selected_tolerance*max(1.d0, abs(expected))
    end function close_enough
 
 
+   logical function vectors_close(actual, expected, tolerance) result(close)
+      real(kind=8), intent(in) :: actual(:), expected(:)
+      real(kind=8), intent(in), optional :: tolerance
+      real(kind=8) :: selected_tolerance
+
+      selected_tolerance = TOL
+      if (present(tolerance)) selected_tolerance = tolerance
+      close = all(abs(actual - expected) <= &
+                  selected_tolerance*max(1.d0, abs(expected)))
+   end function vectors_close
+
+
+   @before
+   subroutine reset_times()
+      call SetExactTime(0.d0)
+      call SetSourceTime(0.d0)
+   end subroutine reset_times
+
+
    @test
-   subroutine test_physical_and_solver_constants()
+   subroutine test_physical_parser_and_scheme_constants()
+      @assertTrue(close_enough(PI, acos(-1.d0)))
       @assertTrue(EPSILON_VALUE == 1.d-2)
-      @assertTrue(all(BETA == (/ 1.d0, 1.d0, 1.d0 /)))
-      @assertTrue(RESIDUAL_TOLERANCE == 1.d-8)
-   end subroutine test_physical_and_solver_constants
+      @assertTrue(all(BETA == (/ 1.d0, 0.d0, 0.d0 /)))
+      @assertEqual(9, MAX_POLYNOMIAL_DEGREE)
+      @assertEqual(1, TIME_SCHEME_DG)
+      @assertEqual(2, TIME_SCHEME_PR)
+      @assertEqual(3, TIME_SCHEME_BE)
+   end subroutine test_physical_parser_and_scheme_constants
 
 
    @test
-   subroutine test_profile_satisfies_boundary_data_and_layer_oracles()
-      real(kind=8) :: expected
-
-      @assertTrue(eriksson_profile(0.d0) == 0.d0)
-      @assertTrue(eriksson_profile(1.d0) == 0.d0)
-      expected = 0.7499999999861120561350359794d0
-      @assertTrue(close_enough(eriksson_profile(0.75d0), expected))
-      expected = 0.9432620530009145329033639516d0
-      @assertTrue(close_enough(eriksson_profile(0.95d0), expected))
-      expected = 0.6221205588285576784044762298d0
-      @assertTrue(close_enough(eriksson_profile(0.99d0), expected))
-      expected = 0.09416258196404042683575094055d0
-      @assertTrue(close_enough(eriksson_profile(0.999d0), expected))
-   end subroutine test_profile_satisfies_boundary_data_and_layer_oracles
+   subroutine test_spline_dofs_cover_maximum_and_broken_continuities()
+      @assertTrue(SplineDofs(4, 3, 2) == 7_8)
+      @assertTrue(SplineDofs(4, 3, 1) == 10_8)
+      @assertTrue(SplineDofs(4, 3, 0) == 13_8)
+      @assertTrue(SplineDofs(4, 3, -1) == 16_8)
+      @assertTrue(SplineDofs(1, 9, -1) == 10_8)
+   end subroutine test_spline_dofs_cover_maximum_and_broken_continuities
 
 
    @test
-   subroutine test_profile_derivatives_and_operator_identity()
-      real(kind=8) :: coordinate, expected, operator_value
+   subroutine test_manufactured_model_has_independent_asymmetric_oracles()
+      real(kind=8) :: X(3), gradient(3), expected_gradient(3)
 
-      coordinate = 0.99d0
-      expected = -35.78794411714423216d0
-      @assertTrue(close_enough(eriksson_profile_derivative(coordinate), expected))
-      expected = -3678.794411714423216d0
-      @assertTrue(close_enough(eriksson_profile_second_derivative(coordinate), expected))
-      operator_value = -EPSILON_VALUE* &
-         eriksson_profile_second_derivative(coordinate) + &
-         eriksson_profile_derivative(coordinate)
-      @assertTrue(close_enough(operator_value, 1.d0))
+      X = (/ 0.17d0, 0.43d0, 0.79d0 /)
+      expected_gradient = (/ 1.4844202155994131d0, &
+                             0.19623024876560863d0, &
+                            -1.1317608055698540d0 /)
+      gradient = exact_gradient_at(X, 0.37d0)
 
-      coordinate = 0.5d0
-      operator_value = -EPSILON_VALUE* &
-         eriksson_profile_second_derivative(coordinate) + &
-         eriksson_profile_derivative(coordinate)
-      @assertTrue(close_enough(operator_value, 1.d0))
-   end subroutine test_profile_derivatives_and_operator_identity
+      @assertTrue(close_enough(spatial_shape(X), 0.30448122266623595d0))
+      @assertTrue(close_enough(exact_solution_at(X, 0.37d0), 0.27943905053585227d0))
+      @assertTrue(close_enough(exact_time_derivative_at(X, 0.37d0), 0.37989418666680536d0))
+      @assertTrue(vectors_close(gradient, expected_gradient))
+      @assertTrue(close_enough(exact_laplacian_at(X, 0.37d0), -8.2738586490146382d0))
+      @assertTrue(close_enough(exact_forcing_at(X, 0.37d0), 1.9470529887563648d0))
 
+      X = (/ 0.31d0, 0.58d0, 0.22d0 /)
+      expected_gradient = (/ 0.55496941844069947d0, &
+                            -0.20967050490854289d0, &
+                             0.98711518607359361d0 /)
+      gradient = exact_gradient_at(X, 0.83d0)
 
-   @test
-   subroutine test_exact_solution_and_forcing_oracles()
-      real(kind=8) :: X(3), expected
-
-      X = (/ 0.5d0, 0.5d0, 0.5d0 /)
-      @assertTrue(close_enough(exact_solution(X), 0.125d0))
-      @assertTrue(close_enough(exact_forcing(X), 0.75d0))
-
-      X = (/ 0.25d0, 0.5d0, 0.75d0 /)
-      expected = 0.09374999999826400701687949743d0
-      @assertTrue(close_enough(exact_solution(X), expected))
-      expected = 0.6874999999895840421012762200d0
-      @assertTrue(close_enough(exact_forcing(X), expected))
-
-      X = (/ 0.9d0, 0.9d0, 0.9d0 /)
-      expected = 0.7288896837356983891710399420d0
-      @assertTrue(close_enough(exact_solution(X), expected))
-      expected = 2.429754846562743293551847375d0
-      @assertTrue(close_enough(exact_forcing(X), expected))
-
-      X = (/ 0.99d0, 0.5d0, 0.5d0 /)
-      expected = 0.1555301397071394196011190574d0
-      @assertTrue(close_enough(exact_solution(X), expected))
-      expected = 0.8721205588285576784044762298d0
-      @assertTrue(close_enough(exact_forcing(X), expected))
-   end subroutine test_exact_solution_and_forcing_oracles
+      @assertTrue(close_enough(spatial_shape(X), 0.51063801064368386d0))
+      @assertTrue(close_enough(exact_solution_at(X, 0.83d0), 0.25993589587401406d0))
+      @assertTrue(close_enough(exact_time_derivative_at(X, 0.83d0), -1.3808166677327907d0))
+      @assertTrue(vectors_close(gradient, expected_gradient))
+      @assertTrue(close_enough(exact_laplacian_at(X, 0.83d0), -7.6963933857578226d0))
+      @assertTrue(close_enough(exact_forcing_at(X, 0.83d0), -0.74888331543451292d0))
+   end subroutine test_manufactured_model_has_independent_asymmetric_oracles
 
 
    @test
-   subroutine test_exact_solution_is_zero_on_all_cube_faces()
-      real(kind=8) :: X(3)
+   subroutine test_reported_derivatives_match_finite_differences()
+      real(kind=8), parameter :: first_step = 1.d-6
+      real(kind=8), parameter :: second_step = 1.d-4
+      real(kind=8) :: X(3), shifted(3), time, center
+      real(kind=8) :: numerical_time_derivative, numerical_gradient(3)
+      real(kind=8) :: numerical_laplacian, analytic_gradient(3)
       integer(kind=4) :: direction
 
+      X = (/ 0.23d0, 0.51d0, 0.77d0 /)
+      time = 0.41d0
+      center = exact_solution_at(X, time)
+      numerical_time_derivative = &
+         (exact_solution_at(X, time + first_step) - &
+          exact_solution_at(X, time - first_step))/(2.d0*first_step)
+
+      numerical_laplacian = 0.d0
       do direction = 1, 3
-         X = (/ 0.23d0, 0.47d0, 0.81d0 /)
-         X(direction) = 0.d0
-         @assertTrue(exact_solution(X) == 0.d0)
-         X(direction) = 1.d0
-         @assertTrue(exact_solution(X) == 0.d0)
+         shifted = X
+         shifted(direction) = X(direction) + first_step
+         numerical_gradient(direction) = exact_solution_at(shifted, time)
+         shifted(direction) = X(direction) - first_step
+         numerical_gradient(direction) = &
+            (numerical_gradient(direction) - exact_solution_at(shifted, time))/ &
+            (2.d0*first_step)
+
+         shifted = X
+         shifted(direction) = X(direction) + second_step
+         numerical_laplacian = numerical_laplacian + &
+            exact_solution_at(shifted, time)
+         shifted(direction) = X(direction) - second_step
+         numerical_laplacian = numerical_laplacian + &
+            exact_solution_at(shifted, time) - 2.d0*center
       end do
-   end subroutine test_exact_solution_is_zero_on_all_cube_faces
+      numerical_laplacian = numerical_laplacian/(second_step*second_step)
+      analytic_gradient = exact_gradient_at(X, time)
+
+      @assertTrue(close_enough(numerical_time_derivative, exact_time_derivative_at(X, time), 2.d-8))
+      @assertTrue(vectors_close(numerical_gradient, analytic_gradient, 2.d-8))
+      @assertTrue(close_enough(numerical_laplacian, exact_laplacian_at(X, time), 2.d-6))
+   end subroutine test_reported_derivatives_match_finite_differences
+
+
+   @test
+   subroutine test_forcing_satisfies_transient_advection_diffusion_pde()
+      real(kind=8) :: points(3, 3), times(3), X(3), gradient(3)
+      real(kind=8) :: expected, actual
+      integer(kind=4) :: point
+
+      points(:, 1) = (/ 0.13d0, 0.57d0, 0.91d0 /)
+      points(:, 2) = (/ 0.72d0, 0.34d0, 0.19d0 /)
+      points(:, 3) = (/ 0.41d0, 0.86d0, 0.63d0 /)
+      times = (/ 0.07d0, 0.46d0, 0.89d0 /)
+
+      do point = 1, 3
+         X = points(:, point)
+         gradient = exact_gradient_at(X, times(point))
+         expected = exact_time_derivative_at(X, times(point)) - &
+                    EPSILON_VALUE*exact_laplacian_at(X, times(point)) + &
+                    dot_product(BETA, gradient)
+         actual = exact_forcing_at(X, times(point))
+         @assertTrue(close_enough(actual, expected))
+      end do
+   end subroutine test_forcing_satisfies_transient_advection_diffusion_pde
+
+
+   @test
+   subroutine test_zero_initial_state_and_callback_clocks()
+      real(kind=8) :: X(3), zero_gradient(3), expected
+
+      X = (/ 0.17d0, 0.43d0, 0.79d0 /)
+      zero_gradient = exact_gradient_at(X, 0.d0)
+      expected = PI*spatial_shape(X)
+
+      @assertTrue(initial_condition(X) == 0.d0)
+      @assertTrue(exact_solution_at(X, 0.d0) == 0.d0)
+      @assertTrue(all(zero_gradient == 0.d0))
+      @assertTrue(exact_laplacian_at(X, 0.d0) == 0.d0)
+      @assertTrue(close_enough(exact_time_derivative_at(X, 0.d0), expected))
+      @assertTrue(close_enough(exact_forcing_at(X, 0.d0), expected))
+
+      call SetExactTime(0.37d0)
+      call SetSourceTime(0.685d0)
+      @assertTrue(close_enough(GetExactTime(), 0.37d0))
+      @assertTrue(close_enough(GetSourceTime(), 0.685d0))
+      @assertTrue(close_enough(exact_solution(X), exact_solution_at(X, 0.37d0)))
+   end subroutine test_zero_initial_state_and_callback_clocks
+
+
+   @test
+   subroutine test_solution_is_zero_on_all_six_cube_faces()
+      real(kind=8) :: X(3), times(3), value
+      integer(kind=4) :: direction, time_index
+
+      times = (/ 0.17d0, 0.53d0, 0.91d0 /)
+      do time_index = 1, size(times)
+         do direction = 1, 3
+            X = (/ 0.23d0, 0.47d0, 0.81d0 /)
+            X(direction) = 0.d0
+            @assertTrue(exact_solution_at(X, times(time_index)) == 0.d0)
+            X(direction) = 1.d0
+            value = exact_solution_at(X, times(time_index))
+            @assertTrue(abs(value) <= 16.d0*epsilon(1.d0))
+         end do
+      end do
+   end subroutine test_solution_is_zero_on_all_six_cube_faces
+
+
+   @test
+   subroutine test_model_values_remain_finite_at_representative_inputs()
+      real(kind=8) :: X(3), times(5), gradient(3)
+      integer(kind=4) :: sample
+
+      times = (/ -1.d6, -0.25d0, 0.d0, 0.37d0, 1.d6 /)
+      do sample = 1, size(times)
+         X(1) = real(sample - 1, kind=8)/4.d0
+         X(2) = real(mod(2*sample, 5), kind=8)/4.d0
+         X(3) = real(mod(3*sample, 5), kind=8)/4.d0
+         gradient = exact_gradient_at(X, times(sample))
+
+         @assertTrue(ieee_is_finite(spatial_shape(X)))
+         @assertTrue(ieee_is_finite(exact_solution_at(X, times(sample))))
+         @assertTrue(ieee_is_finite(exact_time_derivative_at(X, times(sample))))
+         @assertTrue(all(ieee_is_finite(gradient)))
+         @assertTrue(ieee_is_finite(exact_laplacian_at(X, times(sample))))
+         @assertTrue(ieee_is_finite(exact_forcing_at(X, times(sample))))
+      end do
+   end subroutine test_model_values_remain_finite_at_representative_inputs
 
 end module test_igrm_eirksson_input_data

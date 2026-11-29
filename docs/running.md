@@ -44,7 +44,11 @@ For example:
 ```bash
 make run-oil OIL_SEED=20260811 OMP_NUM_THREADS=4
 make run-igrm_heat ARGS='2 2 2 3 3 3 2 2 2 2 1 1 1 0.001 be' NP=2
+# Strict Eriksson run: reports BLOCKED_DIRICHLET_API and returns status 2.
 make run-igrm_eirksson NP=1
+# Explicit diagnostic acknowledgement: marker remains BLOCKED, status is 0.
+make run-igrm_eirksson NP=1 \
+  RUN_ENV='ADS_ERIKSSON_ALLOW_BLOCKED_DIRICHLET=1'
 make run-igrm_stokes NP=1
 make run-igrm_pollution NP=1
 ```

@@ -15,7 +15,8 @@ problems/igrm_heat/input_data.F90	tests/igrm_heat_input_data/test_igrm_heat_inpu
 problems/igrm_heat/RHS_fun.F90	tests/igrm_heat_rhs_fun/test_igrm_heat_rhs_fun.pf
 problems/igrm_eirksson/input_data.F90	tests/igrm_eirksson_input_data/test_igrm_eirksson_input_data.pf
 problems/igrm_eirksson/RHS_fun.F90	tests/igrm_eirksson_rhs_fun/test_igrm_eirksson_rhs_fun.pf
-problems/igrm_eirksson/igrm_mumps_solver.F90	tests/igrm_eirksson_solver/test_igrm_eirksson_solver.F90
+problems/igrm_eirksson/transient_scheme.F90	tests/igrm_eirksson_solver/test_igrm_eirksson_solver.F90
+problems/igrm_eirksson/diagnostics.F90	tests/igrm_eirksson_diagnostics/test_igrm_eirksson_diagnostics.F90
 problems/igrm_stokes/input_data.F90	tests/igrm_stokes_input_data/test_igrm_stokes_input_data.pf
 problems/igrm_stokes/RHS_fun.F90	tests/igrm_stokes_rhs_fun/test_igrm_stokes_rhs_fun.pf
 problems/igrm_stokes/igrm_stokes_solver.F90	tests/igrm_stokes_solver/test_igrm_stokes_solver.F90

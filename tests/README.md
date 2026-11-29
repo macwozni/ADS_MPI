@@ -68,7 +68,7 @@ four group runners, and verifies that every unit suite references its
 production source and primary test. All registered library, problem, driver,
 and framework/build-system suites must have `all`, `run`, and `clean` targets;
 unregistered suite directories are rejected. The four group manifests
-currently register 55 suites: 28 library, 23 problem, one driver, and three
+currently register 56 suites: 28 library, 24 problem, one driver, and three
 framework/build-system suites. Problem modules are kept in separate suites because
 several drivers deliberately use the same Fortran module names (`input_data`
 and `RHS_fun`).
@@ -85,7 +85,7 @@ make test-layout
 # Run the 28 suites mapped to src/*.F90.
 make test-src
 
-# Run all 23 problem-specific input, RHS, and solver suites.
+# Run all 24 problem-specific input, RHS, solver, and diagnostics suites.
 make test-problems
 
 # Build all ten problem executables and run CLI, smoke, numerical integration,

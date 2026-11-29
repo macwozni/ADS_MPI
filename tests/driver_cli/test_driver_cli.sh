@@ -56,6 +56,22 @@ expect_failure() {
     rm -f -- "$output_file"
 }
 
+igrm_eriksson_valid=(
+    2 2 2  3 3 3  1 1 1  2 2 2  1 1 1  1 1 1  2 0.025 dg
+)
+
+expect_igrm_eriksson_failure() {
+    local label=$1
+    local expected_message=$2
+    local argument_index=$3
+    local replacement=$4
+    local arguments=("${igrm_eriksson_valid[@]}")
+
+    arguments[$argument_index]=$replacement
+    expect_failure "$label" 1 igrm_eirksson "$expected_message" \
+        "${arguments[@]}"
+}
+
 # Each real main program must delegate an invalid argument count to its
 # production input_data module before entering the numerical workflow.
 expect_failure 'L2 argument count' 1 l2 'proper usage with arguments:'
@@ -69,10 +85,10 @@ expect_failure 'iGRM Eriksson argument count' 1 igrm_eirksson \
     'proper usage with arguments:'
 expect_failure 'iGRM Eriksson missing integer' 1 igrm_eirksson \
     'proper usage with arguments:' \
-    2 2 2 2 2 2 1 1 1 1 1
+    "${igrm_eriksson_valid[@]:0:20}"
 expect_failure 'iGRM Eriksson extra integer' 1 igrm_eirksson \
     'proper usage with arguments:' \
-    2 2 2 2 2 2 1 1 1 1 1 1 99
+    "${igrm_eriksson_valid[@]}" 99
 expect_failure 'iGRM Stokes argument count' 1 igrm_stokes \
     'proper usage with arguments:'
 expect_failure 'iGRM Stokes missing integer' 1 igrm_stokes \
@@ -107,7 +123,7 @@ expect_failure 'iGRM heat partial integer' 1 igrm_heat 'invalid integer argument
     '3 junk' 3 3 2 2 2 1 1 1 1 1 1 0 0.1
 expect_failure 'iGRM Eriksson partial integer' 1 igrm_eirksson \
     'invalid integer argument:' \
-    '2 junk' 2 2 2 2 2 1 1 1 1 1 1
+    '2 junk' "${igrm_eriksson_valid[@]:1}"
 expect_failure 'iGRM Stokes partial integer' 1 igrm_stokes \
     'invalid integer argument:' \
     '2 junk' 2 2 2 2 2 2 2 2 1 1 1
@@ -231,24 +247,24 @@ expect_failure 'iGRM heat zero process-grid dimension' 1 igrm_heat \
 expect_failure 'iGRM heat zero time step' 1 igrm_heat 'time step must be positive' \
     3 3 3 2 2 2 1 1 1 1 1 1 0 0
 
-expect_failure 'iGRM Eriksson zero elements' 1 igrm_eirksson \
-    'number of elements must be positive' \
-    0 2 2 2 2 2 1 1 1 1 1 1
-expect_failure 'iGRM Eriksson negative test degree' 1 igrm_eirksson \
-    'test polynomial degree must be non-negative' \
-    2 2 2 -1 2 2 1 1 1 1 1 1
-expect_failure 'iGRM Eriksson negative trial degree' 1 igrm_eirksson \
-    'trial polynomial degree must be positive' \
-    2 2 2 2 2 2 -1 1 1 1 1 1
-expect_failure 'iGRM Eriksson zero trial degree' 1 igrm_eirksson \
-    'trial polynomial degree must be positive' \
-    2 2 2 2 2 2 0 1 1 1 1 1
-expect_failure 'iGRM Eriksson unenriched test degree' 1 igrm_eirksson \
-    'test polynomial degree must be greater than trial polynomial degree' \
-    2 2 2 1 2 2 1 1 1 1 1 1
-expect_failure 'iGRM Eriksson zero process-grid dimension' 1 igrm_eirksson \
-    'process-grid dimension must be positive' \
-    2 2 2 2 2 2 1 1 1 1 0 1
+expect_igrm_eriksson_failure 'iGRM Eriksson zero elements' \
+    'number of elements must be positive' 0 0
+expect_igrm_eriksson_failure 'iGRM Eriksson negative test degree' \
+    'test polynomial degree must be positive' 3 -1
+expect_igrm_eriksson_failure 'iGRM Eriksson zero test degree' \
+    'test polynomial degree must be positive' 3 0
+expect_igrm_eriksson_failure 'iGRM Eriksson negative trial degree' \
+    'trial polynomial degree must be positive' 9 -1
+expect_igrm_eriksson_failure 'iGRM Eriksson zero trial degree' \
+    'trial polynomial degree must be positive' 9 0
+expect_igrm_eriksson_failure 'iGRM Eriksson discontinuous test space' \
+    'test continuity must be between zero and polynomial degree minus one' 6 -1
+expect_igrm_eriksson_failure 'iGRM Eriksson discontinuous trial space' \
+    'trial continuity must be between zero and polynomial degree minus one' 12 -1
+expect_igrm_eriksson_failure 'iGRM Eriksson unenriched test space' \
+    'must be greater than trial-space dimension' 3 2
+expect_igrm_eriksson_failure 'iGRM Eriksson zero process-grid dimension' \
+    'process-grid dimension must be positive' 15 0
 
 expect_failure 'iGRM Stokes zero elements' 1 igrm_stokes \
     'number of elements must be positive' \
@@ -310,9 +326,8 @@ expect_failure 'iGRM L2 overflowing spline extent' 1 igrm_l2 \
 expect_failure 'iGRM heat overflowing spline extent' 1 igrm_heat \
     'spline dimensions exceed supported integer range' \
     2147483647 3 3 2 2 2 1 1 1 1 1 1 0 0.1
-expect_failure 'iGRM Eriksson overflowing spline extent' 1 igrm_eirksson \
-    'spline dimensions exceed supported integer range' \
-    2147483647 2 2 2 2 2 1 1 1 1 1 1
+expect_igrm_eriksson_failure 'iGRM Eriksson overflowing spline extent' \
+    'spline dimensions exceed supported integer range' 0 2147483647
 expect_failure 'iGRM Stokes overflowing spline extent' 1 igrm_stokes \
     'spline dimensions exceed supported integer range' \
     2147483647 2 2 2 2 2 2 2 2 1 1 1
@@ -351,15 +366,12 @@ expect_failure 'iGRM L2 unsupported z degree' 1 igrm_l2 \
 expect_failure 'iGRM heat unsupported test degree' 1 igrm_heat \
     'unsupported polynomial degree in iGRM test space' \
     1 1 1 10 10 10 9 9 9 1 1 1 0 0.1 dg
-expect_failure 'iGRM Eriksson unsupported test degree' 1 igrm_eirksson \
-    'unsupported polynomial degree in iGRM test space' \
-    1 1 1 10 10 10 9 9 9 1 1 1
-expect_failure 'iGRM Eriksson unsupported y degree' 1 igrm_eirksson \
-    'iGRM test space along y: 10' \
-    1 1 1 2 10 2 1 9 1 1 1 1
-expect_failure 'iGRM Eriksson unsupported z degree' 1 igrm_eirksson \
-    'iGRM test space along z: 10' \
-    1 1 1 2 2 10 1 1 9 1 1 1
+expect_igrm_eriksson_failure 'iGRM Eriksson unsupported test degree' \
+    'polynomial degree exceeds supported maximum 9' 3 10
+expect_igrm_eriksson_failure 'iGRM Eriksson unsupported y degree' \
+    'polynomial degree exceeds supported maximum 9' 4 10
+expect_igrm_eriksson_failure 'iGRM Eriksson unsupported z degree' \
+    'polynomial degree exceeds supported maximum 9' 5 10
 expect_failure 'iGRM Stokes unsupported test degree' 1 igrm_stokes \
     'unsupported polynomial degree in iGRM test space' \
     1 1 1 10 10 10 10 10 10 1 1 1

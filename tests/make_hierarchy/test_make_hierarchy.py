@@ -111,7 +111,13 @@ PROBLEMS = {
     ),
     "igrm_eirksson": (
         "igrm_eirksson",
-        ["input_data.F90", "RHS_fun.F90", "igrm_mumps_solver.F90", "main.F90"],
+        [
+            "input_data.F90",
+            "RHS_fun.F90",
+            "transient_scheme.F90",
+            "diagnostics.F90",
+            "main.F90",
+        ],
     ),
     "igrm_stokes": (
         "igrm_stokes",

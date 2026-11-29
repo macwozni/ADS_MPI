@@ -20,6 +20,7 @@ SUITES := \
 	igrm_eirksson_input_data \
 	igrm_eirksson_rhs_fun \
 	igrm_eirksson_solver \
+	igrm_eirksson_diagnostics \
 	igrm_stokes_input_data \
 	igrm_stokes_rhs_fun \
 	igrm_stokes_solver \

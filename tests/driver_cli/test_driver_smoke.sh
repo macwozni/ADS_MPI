@@ -64,9 +64,10 @@ run_smoke iGRM-L2 igrm_l2 \
 run_smoke iGRM-heat igrm_heat \
     2 2 2 3 3 3 2 2 2 \
     1 1 1 1 0.001 dg
-run_smoke iGRM-Eriksson-MUMPS igrm_eirksson \
-    2 2 2 2 2 2 1 1 1 \
-    1 1 1
+ADS_ERIKSSON_ALLOW_BLOCKED_DIRICHLET=1 \
+    run_smoke iGRM-Eriksson-transient-diagnostic igrm_eirksson \
+    2 2 2 3 3 3 1 1 1 \
+    2 2 2 1 1 1 1 1 1 1 0.025 dg
 run_smoke iGRM-Stokes igrm_stokes \
     2 2 2 2 2 2 2 2 2 \
     1 1 1

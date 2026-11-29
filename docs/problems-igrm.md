@@ -90,59 +90,76 @@ Example with one initial projection and one physical time step:
 ## iGRM Eriksson (MUMPS)
 
 The executable is named `igrm_eirksson` to match the repository target name.
-It is a stationary 3D tensor-product extension of the upstream 2D Eriksson
-iGRM problem on the unit cube:
+It advances the transient advection-diffusion model on the unit cube:
 
 ```text
--0.01 Laplace(u) + (1, 1, 1) dot grad(u) = f,
+u_t - 0.01 Laplace(u) + (1, 0, 0) dot grad(u) = f,
 u = 0 on the boundary.
 ```
 
-The manufactured solution is `u(x,y,z) = g(x)g(y)g(z)`, where
-`g(x) = x - (exp(-(1-x)/0.01) - exp(-100))/(1-exp(-100))`. This retains the
-Eriksson outflow layer while evaluating its exponential without overflow.
-The driver assembles the complete saddle-point system
+The manufactured field and source are
 
 ```text
-[ G   -B ] [ r ] = [ -f ]
-[ B^T  0 ] [ u ]   [  0 ]
+S = sin(pi*x) sin(pi*y) sin(pi*z)
+u = sin(pi*t) S
+f = pi*cos(pi*t) S + 0.03*pi^2*sin(pi*t) S
+    + pi*sin(pi*t)*cos(pi*x)*sin(pi*y)*sin(pi*z).
 ```
 
-and performs one MUMPS factorization and solve. This is a direct iGRM-MUMPS
-driver; it has no time-step or iterative defect-correction loop.
-The test and trial spaces share one uniform mesh and differ by polynomial
-enrichment. Upstream subdivision/adaptation modes are not exposed by this
-baseline driver.
+The initial field is therefore zero. The problem layer calls the existing
+`Initialize_igrm` and `MultiStep` path; directional assembly and solves continue
+to use the engine's MPI decomposition, OpenMP RHS work, and MUMPS integration.
+After writing state zero, the driver executes exactly `steps` complete `x-y-z`
+updates and reports state `n` at physical time `n*dt`.
 
-The saddle formulation and one-shot direct solve follow
-[`examples/erikkson/erikkson_mumps.hpp`](https://github.com/marcinlos/iga-ads/blob/959ac6e03b6b0e7332c1e253c1907bc502269d74/examples/erikkson/erikkson_mumps.hpp)
-at upstream revision `959ac6e03b6b0e7332c1e253c1907bc502269d74`; this repository extends
-that two-dimensional reference problem tensorially to three dimensions.
+The selectors expose the actual Fortran configurations: `dg` is the 3D
+Douglas-Gunn half-step factorization, `pr` is the engine's Douglas correction
+with `theta=2/3`, and `be` is the approximate-factorization backward-Euler
+correction. These selectors are not automatically algebraically identical to
+the same names in the C++ implementation. The available transient C++
+reference is two-dimensional; this 3D manufactured model is a documented
+extension. No comparison with an executed C++ run has been performed.
 
 Arguments:
 
 ```text
 <nelem_x> <nelem_y> <nelem_z> \
 <ptest_x> <ptest_y> <ptest_z> \
+<ctest_x> <ctest_y> <ctest_z> \
 <ptrial_x> <ptrial_y> <ptrial_z> \
-<procx> <procy> <procz>
+<ctrial_x> <ctrial_y> <ctrial_z> \
+<procx> <procy> <procz> <steps> <dt> <dg|pr|be>
 ```
 
-Trial-space degrees must be positive, and each test-space degree must be
-strictly greater than the corresponding trial-space degree.
+Both test and trial degrees must be between 1 and 9. In every direction,
+continuity must satisfy `0 <= C <= p-1`; discontinuous `C=-1` spaces are not a
+supported configuration of this model because its diffusion form has no jump
+or numerical-flux terms. The resulting test-space dimension must be greater
+than the trial-space dimension in every direction. This is a dimension check,
+not an arbitrary requirement that `p_test > p_trial`, so valid combinations of
+degrees and continuities remain available. The MPI rank count must equal
+`procx*procy*procz`. `steps=0` is allowed.
 
-The reference implementation assembles and solves the complete system on MPI
-rank zero with MUMPS on `MPI_COMM_SELF`, then broadcasts the solution to the
-other ranks. It is intended as a correctness baseline and is not scalable to
-large distributed 3D systems. A scalable version requires distributed matrix
-assembly and a collective MUMPS solve.
-
-Example:
+Strict example (the numerical diagnostics are produced, cleanup completes, and
+the known boundary-contract blocker makes the process return status 2):
 
 ```bash
 /opt/lib/mpich-5.0.0/bin/mpiexec -n 1 ./mymake/EXEC/igrm_eirksson \
-  4 4 4 3 3 3 2 2 2 1 1 1
+  4 3 2  3 3 3  1 1 1  2 2 2  1 1 1  1 1 1  2 0.025 dg
 ```
+
+The public directional engine has no problem-level API for imposing the six
+homogeneous Dirichlet traces, and the computed boundary coefficients are known
+to violate the strict condition. Every completed run therefore prints
+`ERIKSSON_CONTRACT_STATUS BLOCKED_DIRICHLET_API`. By default it returns 2 after
+successful cleanup. Setting `ADS_ERIKSSON_ALLOW_BLOCKED_DIRICHLET=1` explicitly
+acknowledges the limitation for a diagnostic run and changes only that final
+status code to 0; it does not alter the model, matrices, right-hand side,
+solution, or contract marker. The additional
+`ERIKSSON_BLOCKED_DIRICHLET_ACKNOWLEDGED 0|1` line records the selected mode.
+Invalid CLI input, an inconsistent MPI grid, solver/output failures, and cleanup
+failures retain their own nonzero error statuses and are never converted to a
+diagnostic success.
 
 ## 3D DG-iGRM Stokes
 

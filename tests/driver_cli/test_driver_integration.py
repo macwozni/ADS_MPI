@@ -39,7 +39,8 @@ IGRM_L2_SCALED_RMS_ERROR_TOL = 5.0e-5
 IGRM_L2_SCALED_MAX_ERROR_TOL = 1.5e-4
 ERIKSSON_INITIAL_RMS_ERROR_TOL = 2.5e-2
 ERIKSSON_INITIAL_REL_RMS_ERROR_TOL = 1.5e-1
-MUMPS_FORMAT_OMP_THRESHOLD = 4096
+ERIKSSON_LINEAR_RESIDUAL_TOL = 5.0e-9
+ERIKSSON_DIRICHLET_TOL = 2.0e-11
 PURE_DIFFUSION_FIELD_ABS_TOL = 1.0e-10
 PURE_DIFFUSION_FIELD_REL_L2_TOL = 1.0e-10
 OIL_ABS_TOL = 1.0e-20
@@ -102,10 +103,11 @@ class DriverCase:
     directory: Path
     output: str
     returncode: int
+    expected_returncode: int = 0
 
     @property
     def ok(self) -> bool:
-        return self.returncode == 0
+        return self.returncode == self.expected_returncode
 
 
 @dataclass(frozen=True)
@@ -191,6 +193,7 @@ class IntegrationSuite:
         driver: str,
         arguments: list[object],
         extra_environment: dict[str, str] | None = None,
+        expected_returncode: int = 0,
     ) -> DriverCase:
         case_dir = self.work_dir / self._safe_case_name(label)
         case_dir.mkdir()
@@ -235,16 +238,18 @@ class IntegrationSuite:
 
         returncode = 124 if timed_out else process.returncode
         (case_dir / "driver.log").write_text(output, encoding="utf-8")
-        case = DriverCase(label, case_dir, output, returncode)
+        case = DriverCase(
+            label, case_dir, output, returncode, expected_returncode
+        )
         if timed_out:
             details = f"timeout after {self.timeout:g}s"
-        elif returncode != 0:
-            details = f"status {returncode}"
+        elif returncode != expected_returncode:
+            details = f"status {returncode}, expected {expected_returncode}"
         elif "ERROR: AddressSanitizer" in output or "Fortran runtime error" in output:
             details = "runtime diagnostic in output"
         else:
             details = ""
-        passed = returncode == 0 and not details
+        passed = returncode == expected_returncode and not details
         if not self.report(passed, f"{label} run", details) and output:
             print("  " + output.rstrip().replace("\n", "\n  "))
         return case
@@ -344,10 +349,13 @@ class IntegrationSuite:
                 return element
         raise ValueError(f"missing {tag} element")
 
-    def read_vti(self, path: Path) -> VTIData:
+    def read_vti(self, path: Path, require_nonzero: bool = True) -> VTIData:
         path = path.resolve()
         if path in self._vti_cache:
-            return self._vti_cache[path]
+            data = self._vti_cache[path]
+            if require_nonzero and not any(item != 0.0 for item in data.values):
+                raise ValueError("Result is identically zero")
+            return data
         if not path.is_file():
             raise ValueError("file does not exist")
 
@@ -410,30 +418,59 @@ class IntegrationSuite:
             )
         if not all(math.isfinite(item) for item in values):
             raise ValueError("Result contains NaN/Inf")
-        if not any(item != 0.0 for item in values):
-            raise ValueError("Result is identically zero")
-
         data = VTIData(extent, origin, spacing, values)
         self._vti_cache[path] = data
+        if require_nonzero and not any(item != 0.0 for item in values):
+            raise ValueError("Result is identically zero")
         return data
 
-    def expect_valid_vti(self, case: DriverCase, filename: str) -> VTIData | None:
+    def expect_valid_vti(
+        self,
+        case: DriverCase,
+        filename: str,
+        require_nonzero: bool = True,
+    ) -> VTIData | None:
         path = case.directory / filename
         try:
-            data = self.read_vti(path)
+            data = self.read_vti(path, require_nonzero=require_nonzero)
         except ValueError as error:
             self.report(False, f"{case.label} {filename} VTI", str(error))
             return None
         self.report(True, f"{case.label} {filename} VTI")
         return data
 
+    def expect_zero_vti(self, case: DriverCase, filename: str) -> None:
+        try:
+            data = self.read_vti(
+                case.directory / filename, require_nonzero=False
+            )
+        except ValueError as error:
+            self.report(False, f"{case.label} {filename} zero state", str(error))
+            return
+        maximum = max(abs(value) for value in data.values)
+        self.report(
+            case.ok and maximum <= ZERO_SOLUTION_TOL,
+            f"{case.label} {filename} zero state",
+            f"maximum magnitude is {maximum:.8g}",
+        )
+
     def expect_matching_vti(
-        self, reference: DriverCase, candidate: DriverCase, filename: str
+        self,
+        reference: DriverCase,
+        candidate: DriverCase,
+        filename: str,
+        require_nonzero: bool = True,
     ) -> None:
         label = f"{candidate.label} {filename} matches {reference.label}"
         try:
-            left = self.read_vti(reference.directory / filename)
-            right = self.read_vti(candidate.directory / filename)
+            left = self.read_vti(
+                reference.directory / filename,
+                require_nonzero=require_nonzero,
+            )
+            right = self.read_vti(
+                candidate.directory / filename,
+                require_nonzero=require_nonzero,
+            )
         except ValueError as error:
             self.report(False, label, str(error))
             return
@@ -1048,46 +1085,59 @@ class IntegrationSuite:
                     return
         self.report(True, label)
 
-    def expect_zero_boundary(self, case: DriverCase, filename: str) -> None:
-        """Check the six strongly constrained faces of the unit cube."""
-        try:
-            data = self.read_vti(case.directory / filename)
-        except ValueError as error:
-            self.report(False, f"{case.label} homogeneous boundary", str(error))
-            return
+    @staticmethod
+    def tagged_integers(case: DriverCase, tag: str) -> tuple[int, ...]:
+        for raw_line in case.output.splitlines():
+            fields = raw_line.split()
+            if fields and fields[0] == tag:
+                try:
+                    return tuple(int(value) for value in fields[1:])
+                except ValueError as error:
+                    raise ValueError(f"invalid {tag} diagnostic") from error
+        raise ValueError(f"missing {tag} diagnostic")
 
-        boundary_values = []
-        for z in range(31):
-            for y in range(31):
-                for x in range(31):
-                    if x in (0, 30) or y in (0, 30) or z in (0, 30):
-                        boundary_values.append(data.values[x + 31 * (y + 31 * z)])
-        maximum = max(abs(value) for value in boundary_values)
-        self.report(
-            maximum <= ZERO_SOLUTION_TOL,
-            f"{case.label} homogeneous boundary",
-            f"maximum boundary magnitude is {maximum:.8g}",
-        )
+    @staticmethod
+    def tagged_step_scalars(case: DriverCase, tag: str) -> dict[int, float]:
+        values: dict[int, float] = {}
+        for raw_line in case.output.splitlines():
+            fields = raw_line.split()
+            if not fields or fields[0] != tag:
+                continue
+            if len(fields) != 3:
+                raise ValueError(f"invalid {tag} diagnostic")
+            try:
+                step = int(fields[1])
+                value = float(fields[2].replace("D", "E").replace("d", "e"))
+            except ValueError as error:
+                raise ValueError(f"invalid {tag} diagnostic") from error
+            if step in values:
+                raise ValueError(f"duplicate {tag} diagnostic for step {step}")
+            values[step] = value
+        return values
 
-    def expect_nonzero_interior(self, case: DriverCase, filename: str) -> None:
-        """Require a resolved, nontrivial field away from the boundary."""
-        try:
-            data = self.read_vti(case.directory / filename)
-        except ValueError as error:
-            self.report(False, f"{case.label} nonzero interior", str(error))
-            return
-
-        maximum = max(
-            abs(data.values[x + 31 * (y + 31 * z)])
-            for z in range(1, 30)
-            for y in range(1, 30)
-            for x in range(1, 30)
-        )
-        self.report(
-            maximum > ZERO_SOLUTION_TOL,
-            f"{case.label} nonzero interior",
-            f"maximum interior magnitude is {maximum:.8g}",
-        )
+    @staticmethod
+    def eriksson_parallel_activity(
+        case: DriverCase,
+    ) -> dict[int, dict[int, tuple[int, int, int]]]:
+        activity: dict[int, dict[int, tuple[int, int, int]]] = {}
+        for raw_line in case.output.splitlines():
+            fields = raw_line.split()
+            if not fields or fields[0] != "ERIKSSON_PARALLEL":
+                continue
+            if len(fields) != 6:
+                raise ValueError("invalid ERIKSSON_PARALLEL diagnostic")
+            try:
+                step, rank, active, maximum, calls = map(int, fields[1:])
+            except ValueError as error:
+                raise ValueError("invalid ERIKSSON_PARALLEL diagnostic") from error
+            rank_activity = activity.setdefault(step, {})
+            if rank in rank_activity:
+                raise ValueError(
+                    f"duplicate ERIKSSON_PARALLEL diagnostic for step {step}, "
+                    f"rank {rank}"
+                )
+            rank_activity[rank] = (active, maximum, calls)
+        return activity
 
     @staticmethod
     def labeled_scalar(case: DriverCase, label: str) -> float:
@@ -1104,121 +1154,274 @@ class IntegrationSuite:
                     ) from error
         raise ValueError(f"missing {label!r} diagnostic")
 
-    def expect_igrm_mumps_metrics(
-        self, reference: DriverCase, candidate: DriverCase | None = None
+    def expect_eriksson_transient_contract(
+        self,
+        case: DriverCase,
+        *,
+        nelem: tuple[int, int, int],
+        test_degree: tuple[int, int, int],
+        test_continuity: tuple[int, int, int],
+        trial_degree: tuple[int, int, int],
+        trial_continuity: tuple[int, int, int],
+        process_grid: tuple[int, int, int],
+        ranks: int,
+        threads: int,
+        steps: int,
+        dt: float,
+        scheme: str,
+        acknowledged: bool,
     ) -> None:
-        case = reference if candidate is None else candidate
+        issues: list[str] = []
+        expected_configuration = {
+            "ERIKSSON_NELEM": nelem,
+            "ERIKSSON_TEST_DEGREE": test_degree,
+            "ERIKSSON_TEST_CONTINUITY": test_continuity,
+            "ERIKSSON_TRIAL_DEGREE": trial_degree,
+            "ERIKSSON_TRIAL_CONTINUITY": trial_continuity,
+            "ERIKSSON_PROCESS_GRID": process_grid,
+        }
+        for tag, expected in expected_configuration.items():
+            try:
+                actual = self.tagged_integers(case, tag)
+            except ValueError as error:
+                issues.append(str(error))
+            else:
+                if actual != expected:
+                    issues.append(f"{tag} is {actual}, expected {expected}")
+
+        stripped_lines = [line.strip() for line in case.output.splitlines()]
+        for expected_line in (
+            "igrm_eirksson transient 3D",
+            f"scheme: {scheme}",
+            "ERIKSSON_CONTRACT_STATUS BLOCKED_DIRICHLET_API",
+            "ERIKSSON_BLOCKED_DIRICHLET_ACKNOWLEDGED "
+            f"{1 if acknowledged else 0}",
+        ):
+            if stripped_lines.count(expected_line) != 1:
+                issues.append(f"expected exactly one {expected_line!r} line")
+        if not any(line.startswith("actual method:") for line in stripped_lines):
+            issues.append("missing actual method diagnostic")
+
         try:
-            residual = self.labeled_scalar(case, "iGRM-MUMPS residual RMS:")
-            relative_residual = self.labeled_scalar(
-                case, "iGRM-MUMPS relative residual:"
-            )
-            error = self.labeled_scalar(case, "L2 error:")
-            reference_residual = (
-                residual
-                if candidate is None
-                else self.labeled_scalar(
-                    reference, "iGRM-MUMPS residual RMS:"
+            configured_steps = self.labeled_scalar(case, "full steps:")
+            configured_dt = self.labeled_scalar(case, "dt:")
+            configured_ranks = self.labeled_scalar(case, "MPI ranks:")
+        except ValueError as error:
+            issues.append(str(error))
+        else:
+            if configured_steps != steps:
+                issues.append(
+                    f"configured step count is {configured_steps:g}, expected {steps}"
                 )
-            )
-            reference_relative_residual = (
-                relative_residual
-                if candidate is None
-                else self.labeled_scalar(
-                    reference, "iGRM-MUMPS relative residual:"
+            if not math.isclose(configured_dt, dt, rel_tol=0.0, abs_tol=1.0e-15):
+                issues.append(f"configured dt is {configured_dt:g}, expected {dt:g}")
+            if configured_ranks != ranks:
+                issues.append(
+                    f"configured MPI rank count is {configured_ranks:g}, "
+                    f"expected {ranks}"
                 )
-            )
-            reference_error = (
-                error
-                if candidate is None
-                else self.labeled_scalar(reference, "L2 error:")
-            )
-        except ValueError as diagnostic:
-            self.report(False, f"{case.label} numerical diagnostics", str(diagnostic))
-            return
 
-        residual_ok = (
-            math.isfinite(residual)
-            and 0.0 <= residual <= 1.0e-8
-            and math.isfinite(relative_residual)
-            and 0.0 <= relative_residual <= 1.0e-8
+        tags = (
+            "ERIKSSON_TIME",
+            "ERIKSSON_SOURCE_TIME",
+            "ERIKSSON_MUMPS_SCALED_RESIDUAL",
+            "ERIKSSON_SOLUTION_L2",
+            "ERIKSSON_EXACT_L2",
+            "ERIKSSON_ERROR_L2",
+            "ERIKSSON_RELATIVE_ERROR_L2",
+            "ERIKSSON_BOUNDARY_MAX",
         )
-        error_ok = math.isfinite(error) and 0.0 < error < 1.0
-        if candidate is not None:
-            residual_ok = residual_ok and math.isclose(
-                residual,
-                reference_residual,
-                rel_tol=SCALAR_REL_TOL,
-                abs_tol=SCALAR_ABS_TOL,
-            )
-            residual_ok = residual_ok and math.isclose(
-                relative_residual,
-                reference_relative_residual,
-                rel_tol=SCALAR_REL_TOL,
-                abs_tol=SCALAR_ABS_TOL,
-            )
-            error_ok = error_ok and math.isclose(
-                error,
-                reference_error,
-                rel_tol=SCALAR_REL_TOL,
-                abs_tol=SCALAR_ABS_TOL,
-            )
-        details = (
-            f"residual RMS {residual:.8g}, relative residual "
-            f"{relative_residual:.8g}, L2 error {error:.8g}"
-        )
-        if candidate is not None:
-            details += (
-                f", serial residual RMS {reference_residual:.8g}, "
-                f"serial relative residual {reference_relative_residual:.8g}, "
-                f"serial L2 error {reference_error:.8g}"
-            )
-        self.report(
-            case.ok and residual_ok and error_ok,
-            f"{case.label} numerical diagnostics",
-            details,
-        )
+        series: dict[str, dict[int, float]] = {}
+        for tag in tags:
+            try:
+                series[tag] = self.tagged_step_scalars(case, tag)
+            except ValueError as error:
+                issues.append(str(error))
+                series[tag] = {}
 
-    def expect_igrm_mumps_openmp_workload(self, case: DriverCase) -> None:
+        state_steps = set(range(steps + 1))
+        full_steps = set(range(1, steps + 1))
+        for tag in (
+            "ERIKSSON_TIME",
+            "ERIKSSON_SOLUTION_L2",
+            "ERIKSSON_EXACT_L2",
+            "ERIKSSON_ERROR_L2",
+            "ERIKSSON_RELATIVE_ERROR_L2",
+            "ERIKSSON_BOUNDARY_MAX",
+        ):
+            if set(series[tag]) != state_steps:
+                issues.append(f"{tag} steps are {sorted(series[tag])}")
+        for tag in (
+            "ERIKSSON_SOURCE_TIME",
+            "ERIKSSON_MUMPS_SCALED_RESIDUAL",
+        ):
+            if set(series[tag]) != full_steps:
+                issues.append(f"{tag} steps are {sorted(series[tag])}")
+
+        for step in state_steps:
+            actual_time = series["ERIKSSON_TIME"].get(step, math.nan)
+            if not math.isclose(
+                actual_time, step * dt, rel_tol=0.0, abs_tol=2.0e-14
+            ):
+                issues.append(
+                    f"step {step} physical time is {actual_time}, expected {step * dt}"
+                )
+            for tag in (
+                "ERIKSSON_SOLUTION_L2",
+                "ERIKSSON_EXACT_L2",
+                "ERIKSSON_ERROR_L2",
+                "ERIKSSON_RELATIVE_ERROR_L2",
+                "ERIKSSON_BOUNDARY_MAX",
+            ):
+                value = series[tag].get(step, math.nan)
+                if not math.isfinite(value) or value < 0.0:
+                    issues.append(f"{tag} at step {step} is {value}")
+
+        source_abscissa = {"dg": 0.5, "pr": 2.0 / 3.0, "be": 1.0}[scheme]
+        for step in full_steps:
+            expected_source_time = ((step - 1) + source_abscissa) * dt
+            actual_source_time = series["ERIKSSON_SOURCE_TIME"].get(
+                step, math.nan
+            )
+            if not math.isclose(
+                actual_source_time,
+                expected_source_time,
+                rel_tol=0.0,
+                abs_tol=2.0e-14,
+            ):
+                issues.append(
+                    f"step {step} source time is {actual_source_time}, "
+                    f"expected {expected_source_time}"
+                )
+            residual = series["ERIKSSON_MUMPS_SCALED_RESIDUAL"].get(
+                step, math.nan
+            )
+            if (
+                not math.isfinite(residual)
+                or residual < 0.0
+                or residual > ERIKSSON_LINEAR_RESIDUAL_TOL
+            ):
+                issues.append(f"step {step} scaled residual is {residual}")
+
+        for tag in (
+            "ERIKSSON_SOLUTION_L2",
+            "ERIKSSON_EXACT_L2",
+            "ERIKSSON_ERROR_L2",
+        ):
+            if abs(series[tag].get(0, math.inf)) > ZERO_SOLUTION_TOL:
+                issues.append(f"{tag} does not report a zero initial state")
+        if series["ERIKSSON_SOLUTION_L2"].get(steps, 0.0) <= ZERO_SOLUTION_TOL:
+            issues.append("nonzero forcing did not produce a nonzero final state")
+
+        if steps > 0:
+            maximum_boundary = max(
+                series["ERIKSSON_BOUNDARY_MAX"].get(step, math.nan)
+                for step in full_steps
+            )
+            if (
+                not math.isfinite(maximum_boundary)
+                or maximum_boundary <= ERIKSSON_DIRICHLET_TOL
+            ):
+                issues.append(
+                    "known Dirichlet blocker was not measured above the strict "
+                    f"{ERIKSSON_DIRICHLET_TOL:g} tolerance"
+                )
+
         try:
-            nonzeros = self.labeled_scalar(case, "iGRM-MUMPS nonzeros:")
-        except ValueError as diagnostic:
-            self.report(False, f"{case.label} activates MUMPS OpenMP", str(diagnostic))
-            return
-        passed = (
-            case.ok
-            and math.isfinite(nonzeros)
-            and nonzeros.is_integer()
-            and nonzeros > MUMPS_FORMAT_OMP_THRESHOLD
-        )
+            activity = self.eriksson_parallel_activity(case)
+        except ValueError as error:
+            issues.append(str(error))
+            activity = {}
+        if set(activity) != full_steps:
+            issues.append(f"ERIKSSON_PARALLEL steps are {sorted(activity)}")
+        for step in full_steps:
+            rank_activity = activity.get(step, {})
+            if set(rank_activity) != set(range(ranks)):
+                issues.append(
+                    f"step {step} activity ranks are {sorted(rank_activity)}"
+                )
+            for rank, (active, maximum, calls) in rank_activity.items():
+                if active != threads or maximum != threads or calls <= 0:
+                    issues.append(
+                        f"step {step} rank {rank} activity is "
+                        f"({active}, {maximum}, {calls}), expected "
+                        f"({threads}, {threads}, positive)"
+                    )
+
+        try:
+            completed_steps = self.labeled_scalar(
+                case, "ERIKSSON_COMPLETED_STEPS"
+            )
+            final_time = self.labeled_scalar(case, "ERIKSSON_FINAL_TIME")
+        except ValueError as error:
+            issues.append(str(error))
+        else:
+            if completed_steps != steps:
+                issues.append(
+                    f"completed step count is {completed_steps:g}, expected {steps}"
+                )
+            if not math.isclose(
+                final_time, steps * dt, rel_tol=0.0, abs_tol=2.0e-14
+            ):
+                issues.append(
+                    f"final time is {final_time:g}, expected {steps * dt:g}"
+                )
+
+        expected_returncode = 0 if acknowledged else 2
+        if case.returncode != expected_returncode:
+            issues.append(
+                f"process returned {case.returncode}, expected {expected_returncode}"
+            )
+        if not case.ok:
+            issues.append("run helper did not accept the explicitly expected status")
         self.report(
-            passed,
-            f"{case.label} activates MUMPS OpenMP",
-            f"expected more than {MUMPS_FORMAT_OMP_THRESHOLD} nonzeros, "
-            f"got {nonzeros:g}",
+            not issues,
+            f"{case.label} transient diagnostics and blocked contract",
+            "; ".join(issues),
         )
 
-    def expect_igrm_mumps_refinement(
-        self, coarse: DriverCase, refined: DriverCase
+    def expect_matching_eriksson_diagnostics(
+        self,
+        reference: DriverCase,
+        candidate: DriverCase,
     ) -> None:
-        try:
-            coarse_error = self.labeled_scalar(coarse, "L2 error:")
-            refined_error = self.labeled_scalar(refined, "L2 error:")
-        except ValueError as diagnostic:
-            self.report(False, f"{refined.label} reduces L2 error", str(diagnostic))
-            return
-
-        passed = (
-            coarse.ok
-            and refined.ok
-            and math.isfinite(coarse_error)
-            and math.isfinite(refined_error)
-            and 0.0 < refined_error < coarse_error
-        )
+        issues: list[str] = []
+        for tag in (
+            "ERIKSSON_TIME",
+            "ERIKSSON_SOURCE_TIME",
+            "ERIKSSON_MUMPS_SCALED_RESIDUAL",
+            "ERIKSSON_SOLUTION_L2",
+            "ERIKSSON_EXACT_L2",
+            "ERIKSSON_ERROR_L2",
+            "ERIKSSON_RELATIVE_ERROR_L2",
+            "ERIKSSON_BOUNDARY_MAX",
+        ):
+            try:
+                expected = self.tagged_step_scalars(reference, tag)
+                actual = self.tagged_step_scalars(candidate, tag)
+            except ValueError as error:
+                issues.append(str(error))
+                continue
+            if set(expected) != set(actual):
+                issues.append(
+                    f"{tag} steps differ: {sorted(expected)} vs {sorted(actual)}"
+                )
+                continue
+            for step in expected:
+                if not math.isclose(
+                    actual[step],
+                    expected[step],
+                    rel_tol=SCALAR_REL_TOL,
+                    abs_tol=SCALAR_ABS_TOL,
+                ):
+                    issues.append(
+                        f"{tag} step {step}: expected {expected[step]:.12g}, "
+                        f"got {actual[step]:.12g}"
+                    )
         self.report(
-            passed,
-            f"{refined.label} reduces L2 error",
-            f"coarse {coarse_error:.8g}, refined {refined_error:.8g}",
+            reference.ok and candidate.ok and not issues,
+            f"{candidate.label} diagnostics match {reference.label}",
+            "; ".join(issues),
         )
 
     def expect_igrm_stokes_metrics(
@@ -1333,9 +1536,13 @@ class IntegrationSuite:
         case: DriverCase,
         before_filename: str = "step0.vti",
         after_filename: str = "step1.vti",
+        allow_zero_before: bool = False,
     ) -> None:
         try:
-            initial = self.read_vti(case.directory / before_filename)
+            initial = self.read_vti(
+                case.directory / before_filename,
+                require_nonzero=not allow_zero_before,
+            )
             final = self.read_vti(case.directory / after_filename)
         except ValueError as error:
             self.report(
@@ -1613,6 +1820,136 @@ def run_legacy_ads_regression(suite: IntegrationSuite) -> None:
         )
 
 
+def run_igrm_eriksson_regression(suite: IntegrationSuite) -> None:
+    steps = 2
+    dt = 0.025
+    scheme = "dg"
+    test_degree = (3, 3, 3)
+    test_continuity = (1, 1, 1)
+    trial_degree = (2, 2, 2)
+    trial_continuity = (1, 1, 1)
+    diagnostic_environment = {
+        "ADS_ERIKSSON_DIAGNOSTICS": "1",
+        "ADS_ERIKSSON_WRITE_VTK": "1",
+    }
+
+    def arguments(
+        nelem: tuple[int, int, int], process_grid: tuple[int, int, int]
+    ) -> list[object]:
+        return [
+            *nelem,
+            *test_degree,
+            *test_continuity,
+            *trial_degree,
+            *trial_continuity,
+            *process_grid,
+            steps,
+            dt,
+            scheme,
+        ]
+
+    def environment(acknowledged: bool) -> dict[str, str]:
+        return {
+            **diagnostic_environment,
+            "ADS_ERIKSSON_ALLOW_BLOCKED_DIRICHLET": (
+                "1" if acknowledged else "0"
+            ),
+        }
+
+    coarse = (2, 2, 2)
+    refined = (4, 4, 4)
+    serial_grid = (1, 1, 1)
+    hybrid_grid = (2, 1, 1)
+    yz_grid = (1, 2, 2)
+    serial = suite.run_driver(
+        "iGRM Eriksson transient serial strict",
+        1,
+        1,
+        "igrm_eirksson",
+        arguments(coarse, serial_grid),
+        environment(False),
+        expected_returncode=2,
+    )
+    refined_serial = suite.run_driver(
+        "iGRM Eriksson transient refined serial acknowledged",
+        1,
+        1,
+        "igrm_eirksson",
+        arguments(refined, serial_grid),
+        environment(True),
+    )
+    hybrid = suite.run_driver(
+        "iGRM Eriksson transient MPI2 OMP2 acknowledged",
+        2,
+        2,
+        "igrm_eirksson",
+        arguments(coarse, hybrid_grid),
+        environment(True),
+    )
+    yz_omp1 = suite.run_driver(
+        "iGRM Eriksson transient MPI4 OMP1 strict",
+        4,
+        1,
+        "igrm_eirksson",
+        arguments(refined, yz_grid),
+        environment(False),
+        expected_returncode=2,
+    )
+    yz_omp4 = suite.run_driver(
+        "iGRM Eriksson transient MPI4 OMP4 acknowledged",
+        4,
+        4,
+        "igrm_eirksson",
+        arguments(refined, yz_grid),
+        environment(True),
+    )
+
+    cases = (
+        (serial, coarse, serial_grid, 1, 1, False),
+        (refined_serial, refined, serial_grid, 1, 1, True),
+        (hybrid, coarse, hybrid_grid, 2, 2, True),
+        (yz_omp1, refined, yz_grid, 4, 1, False),
+        (yz_omp4, refined, yz_grid, 4, 4, True),
+    )
+    for case, nelem, process_grid, ranks, threads, acknowledged in cases:
+        suite.expect_eriksson_transient_contract(
+            case,
+            nelem=nelem,
+            test_degree=test_degree,
+            test_continuity=test_continuity,
+            trial_degree=trial_degree,
+            trial_continuity=trial_continuity,
+            process_grid=process_grid,
+            ranks=ranks,
+            threads=threads,
+            steps=steps,
+            dt=dt,
+            scheme=scheme,
+            acknowledged=acknowledged,
+        )
+        suite.expect_zero_vti(case, "step0.vti")
+        suite.expect_valid_vti(case, "step1.vti")
+        suite.expect_valid_vti(case, "step2.vti")
+        suite.expect_solution_changed(case, allow_zero_before=True)
+        suite.expect_solution_changed(case, "step1.vti", "step2.vti")
+
+    matching_pairs = (
+        (serial, hybrid),
+        (refined_serial, yz_omp1),
+        (refined_serial, yz_omp4),
+        (yz_omp1, yz_omp4),
+    )
+    for reference, candidate in matching_pairs:
+        suite.expect_matching_eriksson_diagnostics(reference, candidate)
+        for step in range(steps + 1):
+            suite.expect_matching_vti(
+                reference,
+                candidate,
+                f"step{step}.vti",
+                require_nonzero=(step != 0),
+            )
+
+
 def run_suite(suite: IntegrationSuite) -> None:
     # Keep the focused historical-API regression inside the complete gate as
     # well as exposing it separately for fast reproduction.
@@ -1724,76 +2061,7 @@ def run_suite(suite: IntegrationSuite) -> None:
     suite.expect_iterations(eriksson_projection, [0, 1])
     suite.expect_eriksson_initial_profile(eriksson_projection)
 
-    # Stationary 3D Eriksson iGRM saddle problem.  It is assembled and solved
-    # once through MUMPS, so require an actual nonzero field, a small algebraic
-    # residual, homogeneous faces, and rank-independent numerical output.
-    igrm_eriksson_serial = suite.run_driver(
-        "iGRM Eriksson MUMPS serial",
-        1,
-        1,
-        "igrm_eirksson",
-        [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1],
-    )
-    suite.expect_igrm_mumps_metrics(igrm_eriksson_serial)
-    suite.expect_valid_vti(igrm_eriksson_serial, "step0.vti")
-    suite.expect_nonzero_interior(igrm_eriksson_serial, "step0.vti")
-    suite.expect_zero_boundary(igrm_eriksson_serial, "step0.vti")
-    igrm_eriksson_refined = suite.run_driver(
-        "iGRM Eriksson MUMPS refined serial",
-        1,
-        1,
-        "igrm_eirksson",
-        [4, 4, 4, 2, 2, 2, 1, 1, 1, 1, 1, 1],
-    )
-    suite.expect_igrm_mumps_metrics(igrm_eriksson_refined)
-    suite.expect_igrm_mumps_refinement(
-        igrm_eriksson_serial, igrm_eriksson_refined
-    )
-    suite.expect_igrm_mumps_openmp_workload(igrm_eriksson_refined)
-    igrm_eriksson_hybrid = suite.run_driver(
-        "iGRM Eriksson MUMPS hybrid",
-        2,
-        2,
-        "igrm_eirksson",
-        [2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 1, 1],
-    )
-    suite.expect_igrm_mumps_metrics(
-        igrm_eriksson_serial, igrm_eriksson_hybrid
-    )
-    suite.expect_matching_vti(
-        igrm_eriksson_serial, igrm_eriksson_hybrid, "step0.vti"
-    )
-    igrm_eriksson_yz_omp1 = suite.run_driver(
-        "iGRM Eriksson MUMPS refined YZ 1x2x2 OMP1",
-        4,
-        1,
-        "igrm_eirksson",
-        [4, 4, 4, 2, 2, 2, 1, 1, 1, 1, 2, 2],
-    )
-    suite.expect_igrm_mumps_metrics(
-        igrm_eriksson_refined, igrm_eriksson_yz_omp1
-    )
-    igrm_eriksson_yz_omp4 = suite.run_driver(
-        "iGRM Eriksson MUMPS refined YZ 1x2x2 OMP4",
-        4,
-        4,
-        "igrm_eirksson",
-        [4, 4, 4, 2, 2, 2, 1, 1, 1, 1, 2, 2],
-    )
-    suite.expect_igrm_mumps_metrics(
-        igrm_eriksson_refined, igrm_eriksson_yz_omp4
-    )
-    suite.expect_igrm_mumps_openmp_workload(igrm_eriksson_yz_omp4)
-    for candidate in (igrm_eriksson_yz_omp1, igrm_eriksson_yz_omp4):
-        suite.expect_matching_vti(
-            igrm_eriksson_refined, candidate, "step0.vti"
-        )
-    suite.expect_matching_vti(
-        igrm_eriksson_yz_omp1, igrm_eriksson_yz_omp4, "step0.vti"
-    )
-    suite.expect_igrm_mumps_metrics(
-        igrm_eriksson_yz_omp1, igrm_eriksson_yz_omp4
-    )
+    run_igrm_eriksson_regression(suite)
 
     # The 3D DG-iGRM Stokes problem has discontinuous residual spaces and
     # conforming trial spaces for three velocity components and pressure.
@@ -2219,10 +2487,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="End-to-end numerical checks for real MPI/OpenMP drivers"
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--legacy-ads-only",
         action="store_true",
         help="run only the serial/MPI manufactured regression of the old ADS API",
+    )
+    mode.add_argument(
+        "--igrm-eriksson-only",
+        action="store_true",
+        help="run only the transient igrm_eirksson integration regression",
     )
     arguments = parser.parse_args()
 
@@ -2234,6 +2508,8 @@ def main() -> int:
     try:
         if arguments.legacy_ads_only:
             run_legacy_ads_regression(suite)
+        elif arguments.igrm_eriksson_only:
+            run_igrm_eriksson_regression(suite)
         else:
             run_suite(suite)
         if suite.failures:

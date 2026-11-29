@@ -1,82 +1,99 @@
-module igrm_eirksson_solver_test_forcing
+module eriksson_source_balance_data
 
    implicit none
    private
 
-   public :: positive_forcing
+   integer(kind=4), parameter, public :: CONSTANT_SOURCE = 1
+   integer(kind=4), parameter, public :: LINEAR_TIME_SOURCE = 2
+   integer(kind=4), save, public :: source_kind = CONSTANT_SOURCE
+   real(kind=8), save, public :: source_time = 0.d0
+
+   public :: balance_forcing
 
 contains
 
-   real(kind=8) function positive_forcing(un, du, point) result(value)
-      real(kind=8), intent(in) :: un, du(3), point(3)
+function balance_forcing(un, du, X) result(value)
+   implicit none
 
-      value = 1.d0 + point(1) + point(2) + point(3) + &
-              0.d0*un + 0.d0*sum(du)
-   end function positive_forcing
+   real(kind=8), intent(in) :: un, du(3), X(3)
+   real(kind=8) :: value, phi
 
-end module igrm_eirksson_solver_test_forcing
+   phi = X(1)*(1.d0 - X(1))*X(2)*(1.d0 - X(2))* &
+         X(3)*(1.d0 - X(3))
+   select case (source_kind)
+   case (CONSTANT_SOURCE)
+      value = phi
+   case (LINEAR_TIME_SOURCE)
+      value = source_time*phi
+   case default
+      value = 0.d0
+   end select
+   value = value + 0.d0*un + 0.d0*sum(du)
+
+end function balance_forcing
+
+end module eriksson_source_balance_data
 
 
 program test_igrm_eirksson_solver
-   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, &
-      ieee_quiet_nan, ieee_positive_inf
-   use Setup, only: ADS_Setup, ADS_compute_data
-   use parallelism, only: MYRANK, InitializeParallelism, Cleanup_Parallelism
-   use ads_lifecycle, only: initialize, Cleanup_ADS, Cleanup_data
-   use sparse, only: sparse_matrix, clear_matrix, to_dense_matrix
-   use igrm_mumps_solver, only: IGRMMumpsStats, &
-      IGRM_MUMPS_SUCCESS, IGRM_MUMPS_INVALID_CONFIGURATION, &
-      AssembleIGRMMumps3DSystem, SolveIGRMMumps3D
-   use igrm_eirksson_solver_test_forcing, only: positive_forcing
+
+   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+   use ADSS, only: Cleanup_ADS, Cleanup_data, Initialize_igrm
+   use communicators, only: Cleanup_Communicators, CreateCommunicators
+   use eriksson_source_balance_data, only: balance_forcing, &
+      CONSTANT_SOURCE, LINEAR_TIME_SOURCE, source_kind, source_time
+   use input_data, only: TIME_SCHEME_BE, TIME_SCHEME_DG, TIME_SCHEME_PR
+   use my_mpi, only: GatherFullSolution
+   use parallelism, only: Cleanup_Parallelism, InitializeParallelism, MYRANK
+   use Setup, only: ADS_compute_data, ADS_Setup
+   use time_scheme, only: TimeScheme3D
+   use transient_scheme, only: AdvanceErikssonStep, &
+      ConfigureErikssonTimeScheme, ForcingEvaluationTime
 
    implicit none
 
-   integer(kind=4), parameter :: NELEM(3) = (/2, 2, 2/)
-   integer(kind=4), parameter :: P_TEST(3) = (/2, 2, 2/)
-   integer(kind=4), parameter :: P_TRIAL(3) = (/1, 1, 1/)
-   integer(kind=4), parameter :: TEST_SIZE = 64
-   integer(kind=4), parameter :: TRIAL_SIZE = 27
-   integer(kind=4), parameter :: SYSTEM_SIZE = 91
-   integer(kind=8), parameter :: EXPECTED_NNZ = 370_8
-   real(kind=8), parameter :: EPSILON_VALUE = 1.d-2
-   real(kind=8), parameter :: BETA(3) = (/1.d0, 1.d0, 1.d0/)
-   real(kind=8), parameter :: STRUCTURE_TOLERANCE = 1.d-12
-   real(kind=8), parameter :: SOLVER_TOLERANCE = 1.d-9
+   integer(kind=4), parameter :: NELEM(3) = (/1, 1, 1/)
+   integer(kind=4), parameter :: P_TEST(3) = (/3, 3, 3/)
+   integer(kind=4), parameter :: C_TEST(3) = (/2, 2, 2/)
+   integer(kind=4), parameter :: P_TRIAL(3) = (/2, 2, 2/)
+   integer(kind=4), parameter :: C_TRIAL(3) = (/1, 1, 1/)
+   integer(kind=4), parameter :: FULL_STEPS = 3
+   real(kind=8), parameter :: TIME_STEP = 0.1d0
+   real(kind=8), parameter :: ZERO_VELOCITY(3) = 0.d0
+   real(kind=8), parameter :: COEFFICIENT_TOLERANCE = 2.d-11
+   real(kind=8), parameter :: RESIDUAL_TOLERANCE = 2.d-11
+   integer(kind=4), parameter :: SCHEMES(3) = &
+      (/TIME_SCHEME_DG, TIME_SCHEME_PR, TIME_SCHEME_BE/)
+   integer(kind=4), parameter :: SOURCES(2) = &
+      (/CONSTANT_SOURCE, LINEAR_TIME_SOURCE/)
 
-   type(ADS_Setup) :: ads_test, ads_trial
-   type(ADS_compute_data) :: ads_data
    integer(kind=4) :: checks, failures, ierr, cleanup_ierr
+   integer(kind=4) :: ischeme, isource
 
    checks = 0
    failures = 0
 
    call InitializeParallelism(1, 1, 1, ierr)
    call check('one-rank MPI initialization succeeds', ierr == 0)
+   call CreateCommunicators(ierr)
+   call check('directional communicators initialize', ierr == 0)
 
-   call initialize(NELEM, P_TEST, P_TRIAL, P_TRIAL - 1, ads_test, &
-                   ads_trial, ads_data, ierr)
-   call check('real ADS test and trial spaces initialize', ierr == 0)
+   do ischeme = 1, size(SCHEMES)
+      do isource = 1, size(SOURCES)
+         call run_balance_case(SCHEMES(ischeme), SOURCES(isource))
+      end do
+   end do
 
-   if (ierr == 0) then
-      call test_invalid_configuration
-      call test_assembled_system
-      call test_direct_solve
-   end if
-
-   call Cleanup_ADS(ads_test, cleanup_ierr)
-   call check('test-space cleanup succeeds', cleanup_ierr == 0)
-   call Cleanup_ADS(ads_trial, cleanup_ierr)
-   call check('trial-space cleanup succeeds', cleanup_ierr == 0)
-   call Cleanup_data(ads_data, cleanup_ierr)
-   call check('runtime-data cleanup succeeds', cleanup_ierr == 0)
+   call Cleanup_Communicators(cleanup_ierr)
+   call check('communicator cleanup succeeds', cleanup_ierr == 0)
 
    if (MYRANK == 0) then
       if (failures == 0) then
-         write (*, '(A,I0,A)') 'OK (', checks, &
-                               ' iGRM Eriksson solver checks)'
+         write (*, '(A,I0,A)') 'PASS (', checks, &
+            ' transient Eriksson source-balance checks)'
       else
-         write (*, '(A,I0,A,I0,A)') 'FAILED (', failures, ' of ', checks, &
-                                    ' iGRM Eriksson solver checks)'
+         write (*, '(A,I0,A,I0,A)') 'FAIL (', failures, ' of ', checks, &
+            ' transient Eriksson source-balance checks)'
       end if
    end if
 
@@ -85,317 +102,165 @@ program test_igrm_eirksson_solver
 
 contains
 
-   subroutine test_invalid_configuration
-      type(sparse_matrix), pointer :: matrix
-      real(kind=8), allocatable :: right_hand_side(:)
-      real(kind=8), allocatable :: solution(:, :)
-      type(ADS_Setup) :: invalid_trial
-      type(IGRMMumpsStats) :: stats
-      real(kind=8) :: invalid_beta(3), nan_value, positive_infinity
-      integer(kind=4) :: status
+subroutine run_balance_case(scheme_id, requested_source)
+   integer(kind=4), intent(in) :: scheme_id, requested_source
 
-      nan_value = ieee_value(0.d0, ieee_quiet_nan)
-      positive_infinity = ieee_value(0.d0, ieee_positive_inf)
-      nullify (matrix)
-      call AssembleIGRMMumps3DSystem(ads_test, ads_trial, -EPSILON_VALUE, &
-                                     BETA, positive_forcing, matrix, &
-                                     right_hand_side, status)
+   type(ADS_Setup) :: ads_test, ads_trial
+   type(ADS_compute_data) :: ads_data
+   type(TimeScheme3D) :: scheme
+   real(kind=8), allocatable :: coefficients(:, :, :)
+   real(kind=8) :: amplitude, maximum_difference, maximum_residual
+   real(kind=8) :: expected, old_time
+   integer(kind=4) :: ix, iy, iz, local_ierr, step
+   character(len=96) :: label
 
-      call check('assembly rejects a non-positive diffusion coefficient', &
-                 status == IGRM_MUMPS_INVALID_CONFIGURATION)
-      call check('rejected assembly does not allocate a sparse matrix', &
-                 .not. associated(matrix))
-      call check('rejected assembly does not allocate a right-hand side', &
-                 .not. allocated(right_hand_side))
+   call Initialize_igrm(NELEM, P_TEST, C_TEST, P_TRIAL, C_TRIAL, &
+                        ads_test, ads_trial, ads_data, local_ierr)
+   call check(case_label(scheme_id, requested_source, 'spaces initialize'), &
+              local_ierr == 0)
+   if (local_ierr /= 0) return
 
-      call AssembleIGRMMumps3DSystem(ads_test, ads_trial, positive_infinity, &
-                                     BETA, positive_forcing, matrix, &
-                                     right_hand_side, status)
-      call check('assembly rejects an infinite diffusion coefficient', &
-                 status == IGRM_MUMPS_INVALID_CONFIGURATION .and. &
-                 .not. associated(matrix) .and. &
-                 .not. allocated(right_hand_side))
+   ads_test%tau = TIME_STEP
+   ads_trial%tau = TIME_STEP
+   ads_data%R = 0.d0
+   call ConfigureErikssonTimeScheme(scheme_id, TIME_STEP, scheme, &
+                                    diffusion=0.d0, &
+                                    velocity=ZERO_VELOCITY)
 
-      invalid_beta = BETA
-      invalid_beta(2) = nan_value
-      call AssembleIGRMMumps3DSystem(ads_test, ads_trial, EPSILON_VALUE, &
-                                     invalid_beta, positive_forcing, matrix, &
-                                     right_hand_side, status)
-      call check('assembly rejects a NaN advection coefficient', &
-                 status == IGRM_MUMPS_INVALID_CONFIGURATION .and. &
-                 .not. associated(matrix) .and. &
-                 .not. allocated(right_hand_side))
-
-      call SolveIGRMMumps3D(ads_test, ads_trial, EPSILON_VALUE, BETA, &
-                            nan_value, positive_forcing, solution, stats, status)
-      call check('solve rejects a NaN residual tolerance before allocation', &
-                 status == IGRM_MUMPS_INVALID_CONFIGURATION .and. &
-                 .not. allocated(solution))
-
-      invalid_trial = ads_trial
-      invalid_trial%p(1) = 0
-      call AssembleIGRMMumps3DSystem(ads_test, invalid_trial, EPSILON_VALUE, &
-                                     BETA, positive_forcing, matrix, &
-                                     right_hand_side, status)
-      call check('public assembly rejects a zero trial degree', &
-                 status == IGRM_MUMPS_INVALID_CONFIGURATION .and. &
-                 .not. associated(matrix) .and. &
-                 .not. allocated(right_hand_side))
-
-      invalid_trial = ads_trial
-      invalid_trial%ng(3) = 0
-      call AssembleIGRMMumps3DSystem(ads_test, invalid_trial, EPSILON_VALUE, &
-                                     BETA, positive_forcing, matrix, &
-                                     right_hand_side, status)
-      call check('public assembly rejects a non-positive quadrature size', &
-                 status == IGRM_MUMPS_INVALID_CONFIGURATION .and. &
-                 .not. associated(matrix) .and. &
-                 .not. allocated(right_hand_side))
-   end subroutine test_invalid_configuration
-
-
-   subroutine test_assembled_system
-      type(sparse_matrix), pointer :: matrix
-      real(kind=8), allocatable :: right_hand_side(:)
-      real(kind=8), allocatable :: dense(:, :)
-      integer(kind=4) :: status
-      logical :: boundary_rows_ok, gram_ok, saddle_ok, lower_rhs_ok
-
-      nullify (matrix)
-      call AssembleIGRMMumps3DSystem(ads_test, ads_trial, EPSILON_VALUE, &
-                                     BETA, positive_forcing, matrix, &
-                                     right_hand_side, status)
-      call check('full 3D saddle system assembles', &
-                 status == IGRM_MUMPS_SUCCESS .and. associated(matrix))
-      if (status /= IGRM_MUMPS_SUCCESS .or. .not. associated(matrix)) return
-
-      call check('nelem=2, ptest=2, ptrial=1 gives a 91 by 91 system', &
-                 matrix%x == SYSTEM_SIZE .and. matrix%y == SYSTEM_SIZE .and. &
-                 size(right_hand_side) == SYSTEM_SIZE)
-      call check('the reference small system has exactly 370 nonzeros', &
-                 matrix%total_entries == EXPECTED_NNZ)
-
-      allocate (dense(0:SYSTEM_SIZE - 1, 0:SYSTEM_SIZE - 1))
-      call to_dense_matrix(matrix, dense)
-
-      boundary_rows_ok = boundary_rows_are_identity(dense, ads_test%n, &
-                                                    ads_trial%n)
-      call check('all strong-Dirichlet boundary rows are identity rows', &
-                 boundary_rows_ok)
-
-      gram_ok = internal_gram_block_is_symmetric(dense, ads_test%n)
-      call check('the internal G block is symmetric with positive diagonal', &
-                 gram_ok)
-
-      saddle_ok = internal_saddle_blocks_match(dense, ads_test%n, ads_trial%n)
-      call check('internal off-diagonal blocks have the -B/B^T signs', &
-                 saddle_ok)
-
-      lower_rhs_ok = maxval(abs(right_hand_side(TEST_SIZE + 1:SYSTEM_SIZE))) &
-                     <= STRUCTURE_TOLERANCE
-      call check('the complete trial-space right-hand-side block is zero', &
-                 lower_rhs_ok)
-
-      deallocate (dense, right_hand_side)
-      call clear_matrix(matrix)
-      call check('assembled matrix cleanup nullifies its pointer', &
-                 .not. associated(matrix))
-   end subroutine test_assembled_system
-
-
-   subroutine test_direct_solve
-      type(IGRMMumpsStats) :: stats
-      real(kind=8), allocatable :: solution(:, :)
-      integer(kind=4) :: status
-      logical :: finite_solution, zero_boundary, nonzero_interior
-
-      call SolveIGRMMumps3D(ads_test, ads_trial, EPSILON_VALUE, BETA, &
-                            SOLVER_TOLERANCE, positive_forcing, solution, &
-                            stats, status)
-      call check('real MUMPS factorization and solve succeeds', &
-                 status == IGRM_MUMPS_SUCCESS)
-      if (status /= IGRM_MUMPS_SUCCESS) return
-
-      call check('solve reports the assembled size and nonzero count', &
-                 stats%system_size == SYSTEM_SIZE .and. &
-                 stats%nonzeros == EXPECTED_NNZ)
-      call check('solve reports a finite small algebraic residual', &
-                 ieee_is_finite(stats%residual_rms) .and. &
-                 ieee_is_finite(stats%relative_residual) .and. &
-                 stats%relative_residual <= SOLVER_TOLERANCE)
-
-      call inspect_solution(solution, finite_solution, zero_boundary, &
-                            nonzero_interior)
-      call check('all returned trial coefficients are finite', finite_solution)
-      call check('all six trial-space boundary faces remain zero', zero_boundary)
-      call check('the solved trial field has a nonzero interior coefficient', &
-                 nonzero_interior)
-
-      if (allocated(solution)) deallocate (solution)
-   end subroutine test_direct_solve
-
-
-   logical function boundary_rows_are_identity(matrix, test_n, trial_n) &
-      result(matches)
-      real(kind=8), intent(in) :: matrix(0:, 0:)
-      integer(kind=4), intent(in) :: test_n(3), trial_n(3)
-      integer(kind=4) :: ix, iy, iz, row
-
-      matches = .true.
-      do iz = 0, test_n(3)
-         do iy = 0, test_n(2)
-            do ix = 0, test_n(1)
-               if (.not. is_boundary(ix, iy, iz, test_n)) cycle
-               row = linear_index(ix, iy, iz, test_n)
-               matches = matches .and. row_is_identity(matrix, row)
-            end do
-         end do
-      end do
-
-      do iz = 0, trial_n(3)
-         do iy = 0, trial_n(2)
-            do ix = 0, trial_n(1)
-               if (.not. is_boundary(ix, iy, iz, trial_n)) cycle
-               row = TEST_SIZE + linear_index(ix, iy, iz, trial_n)
-               matches = matches .and. row_is_identity(matrix, row)
-            end do
-         end do
-      end do
-   end function boundary_rows_are_identity
-
-
-   logical function row_is_identity(matrix, row) result(matches)
-      real(kind=8), intent(in) :: matrix(0:, 0:)
-      integer(kind=4), intent(in) :: row
-      integer(kind=4) :: column
-
-      matches = abs(matrix(row, row) - 1.d0) <= STRUCTURE_TOLERANCE
-      do column = 0, ubound(matrix, 2)
-         if (column == row) cycle
-         matches = matches .and. &
-                   abs(matrix(row, column)) <= STRUCTURE_TOLERANCE
-      end do
-   end function row_is_identity
-
-
-   logical function internal_gram_block_is_symmetric(matrix, test_n) &
-      result(matches)
-      real(kind=8), intent(in) :: matrix(0:, 0:)
-      integer(kind=4), intent(in) :: test_n(3)
-      integer(kind=4) :: ix, iy, iz, jx, jy, jz, row, column
-
-      matches = .true.
-      do iz = 1, test_n(3) - 1
-         do iy = 1, test_n(2) - 1
-            do ix = 1, test_n(1) - 1
-               row = linear_index(ix, iy, iz, test_n)
-               matches = matches .and. matrix(row, row) > 0.d0
-               do jz = 1, test_n(3) - 1
-                  do jy = 1, test_n(2) - 1
-                     do jx = 1, test_n(1) - 1
-                        column = linear_index(jx, jy, jz, test_n)
-                        matches = matches .and. &
-                           abs(matrix(row, column) - matrix(column, row)) &
-                           <= STRUCTURE_TOLERANCE
-                     end do
-                  end do
+   source_kind = requested_source
+   maximum_residual = 0.d0
+   do step = 1, FULL_STEPS
+      old_time = real(step - 1, kind=8)*TIME_STEP
+      source_time = ForcingEvaluationTime(scheme_id, old_time, TIME_STEP)
+      call AdvanceErikssonStep(scheme, step, ads_test, ads_trial, ads_data, &
+                               local_ierr, maximum_residual, balance_forcing)
+      call check(case_label(scheme_id, requested_source, &
+                            'full step returns success'), local_ierr == 0)
+      if (local_ierr /= 0) exit
+      call check(case_label(scheme_id, requested_source, &
+                            'linear solve residual is finite and small'), &
+                 ieee_is_finite(maximum_residual) .and. &
+                 maximum_residual >= 0.d0 .and. &
+                 maximum_residual <= RESIDUAL_TOLERANCE)
+      call GatherFullSolution(0, ads_data%FF, coefficients, ads_trial%n, &
+                              ads_trial%p, ads_trial%s)
+      if (MYRANK == 0) then
+         amplitude = expected_amplitude(scheme_id, requested_source, step)
+         maximum_difference = 0.d0
+         do iz = lbound(coefficients, 3), ubound(coefficients, 3)
+            do iy = lbound(coefficients, 2), ubound(coefficients, 2)
+               do ix = lbound(coefficients, 1), ubound(coefficients, 1)
+                  expected = 0.d0
+                  if (ix == 1 .and. iy == 1 .and. iz == 1) &
+                     expected = amplitude/8.d0
+                  maximum_difference = max(maximum_difference, &
+                     abs(coefficients(ix, iy, iz) - expected))
                end do
             end do
          end do
-      end do
-   end function internal_gram_block_is_symmetric
-
-
-   logical function internal_saddle_blocks_match(matrix, test_n, trial_n) &
-      result(matches)
-      real(kind=8), intent(in) :: matrix(0:, 0:)
-      integer(kind=4), intent(in) :: test_n(3), trial_n(3)
-      integer(kind=4) :: ix, iy, iz, test_row, trial_row
-      logical :: has_positive_b, has_negative_b
-      real(kind=8) :: lower_value
-
-      trial_row = TEST_SIZE + linear_index(1, 1, 1, trial_n)
-      matches = maxval(abs(matrix(trial_row, TEST_SIZE:SYSTEM_SIZE - 1))) &
-                <= STRUCTURE_TOLERANCE
-      has_positive_b = .false.
-      has_negative_b = .false.
-
-      do iz = 1, test_n(3) - 1
-         do iy = 1, test_n(2) - 1
-            do ix = 1, test_n(1) - 1
-               test_row = linear_index(ix, iy, iz, test_n)
-               lower_value = matrix(trial_row, test_row)
-               matches = matches .and. &
-                  abs(matrix(test_row, trial_row) + lower_value) &
-                  <= STRUCTURE_TOLERANCE
-               has_positive_b = has_positive_b .or. &
-                                lower_value > STRUCTURE_TOLERANCE
-               has_negative_b = has_negative_b .or. &
-                                lower_value < -STRUCTURE_TOLERANCE
-            end do
-         end do
-      end do
-
-      matches = matches .and. has_positive_b .and. has_negative_b
-   end function internal_saddle_blocks_match
-
-
-   subroutine inspect_solution(solution, finite_values, zero_boundary, &
-                               nonzero_interior)
-      real(kind=8), intent(in) :: solution(:, :)
-      logical, intent(out) :: finite_values, zero_boundary, nonzero_interior
-      integer(kind=4) :: lx, ly, lz, gx, gy, gz, local_column
-      real(kind=8) :: coefficient
-
-      finite_values = all(ieee_is_finite(solution))
-      zero_boundary = .true.
-      nonzero_interior = .false.
-
-      do lz = 1, ads_trial%s(3)
-         gz = ads_trial%ibeg(3) + lz - 2
-         do ly = 1, ads_trial%s(2)
-            gy = ads_trial%ibeg(2) + ly - 2
-            local_column = ly + (lz - 1)*ads_trial%s(2)
-            do lx = 1, ads_trial%s(1)
-               gx = ads_trial%ibeg(1) + lx - 2
-               coefficient = solution(lx, local_column)
-               if (is_boundary(gx, gy, gz, ads_trial%n)) then
-                  zero_boundary = zero_boundary .and. &
-                                  abs(coefficient) <= SOLVER_TOLERANCE
-               else
-                  nonzero_interior = nonzero_interior .or. &
-                                     abs(coefficient) > SOLVER_TOLERANCE
-               end if
-            end do
-         end do
-      end do
-   end subroutine inspect_solution
-
-
-   pure integer(kind=4) function linear_index(ix, iy, iz, n) result(index_value)
-      integer(kind=4), intent(in) :: ix, iy, iz, n(3)
-
-      index_value = ix + (n(1) + 1)*(iy + (n(2) + 1)*iz)
-   end function linear_index
-
-
-   pure logical function is_boundary(ix, iy, iz, n) result(boundary)
-      integer(kind=4), intent(in) :: ix, iy, iz, n(3)
-
-      boundary = ix == 0 .or. ix == n(1) .or. &
-                 iy == 0 .or. iy == n(2) .or. &
-                 iz == 0 .or. iz == n(3)
-   end function is_boundary
-
-   subroutine check(label, condition)
-      character(len=*), intent(in) :: label
-      logical, intent(in) :: condition
-
-      checks = checks + 1
-      if (.not. condition) then
-         failures = failures + 1
-         if (MYRANK == 0) write (*, '(A,A)') 'FAIL: ', trim(label)
+         write (label, '(A,1X,ES12.4)') &
+            'complete coefficient maximum difference', maximum_difference
+         call check(case_label(scheme_id, requested_source, trim(label)), &
+                    maximum_difference <= COEFFICIENT_TOLERANCE)
+         call check(case_label(scheme_id, requested_source, &
+                    'all six Bernstein boundary coefficient planes vanish'), &
+                    boundary_coefficients_are_zero(coefficients))
+         deallocate (coefficients)
       end if
-   end subroutine check
+   end do
+
+   call Cleanup_ADS(ads_test, cleanup_ierr)
+   call check(case_label(scheme_id, requested_source, &
+                         'test-space cleanup succeeds'), cleanup_ierr == 0)
+   call Cleanup_ADS(ads_trial, cleanup_ierr)
+   call check(case_label(scheme_id, requested_source, &
+                         'trial-space cleanup succeeds'), cleanup_ierr == 0)
+   call Cleanup_data(ads_data, cleanup_ierr)
+   call check(case_label(scheme_id, requested_source, &
+                         'runtime-data cleanup succeeds'), cleanup_ierr == 0)
+
+end subroutine run_balance_case
+
+pure function expected_amplitude(scheme_id, requested_source, completed_steps) &
+   result(value)
+   integer(kind=4), intent(in) :: scheme_id, requested_source, completed_steps
+   real(kind=8) :: value, abscissa
+
+   if (requested_source == CONSTANT_SOURCE) then
+      value = real(completed_steps, kind=8)*TIME_STEP
+      return
+   end if
+
+   select case (scheme_id)
+   case (TIME_SCHEME_DG)
+      abscissa = 0.5d0
+   case (TIME_SCHEME_PR)
+      abscissa = 2.d0/3.d0
+   case (TIME_SCHEME_BE)
+      abscissa = 1.d0
+   case default
+      abscissa = 0.d0
+   end select
+   value = TIME_STEP*TIME_STEP*( &
+      0.5d0*real(completed_steps*(completed_steps - 1), kind=8) + &
+      abscissa*real(completed_steps, kind=8))
+
+end function expected_amplitude
+
+pure logical function boundary_coefficients_are_zero(values) result(matches)
+   real(kind=8), intent(in) :: values(0:, 0:, 0:)
+
+   matches = maxval(abs(values(0, :, :))) <= COEFFICIENT_TOLERANCE .and. &
+             maxval(abs(values(ubound(values, 1), :, :))) <= &
+                COEFFICIENT_TOLERANCE .and. &
+             maxval(abs(values(:, 0, :))) <= COEFFICIENT_TOLERANCE .and. &
+             maxval(abs(values(:, ubound(values, 2), :))) <= &
+                COEFFICIENT_TOLERANCE .and. &
+             maxval(abs(values(:, :, 0))) <= COEFFICIENT_TOLERANCE .and. &
+             maxval(abs(values(:, :, ubound(values, 3)))) <= &
+                COEFFICIENT_TOLERANCE
+
+end function boundary_coefficients_are_zero
+
+function case_label(scheme_id, requested_source, detail) result(label)
+   integer(kind=4), intent(in) :: scheme_id, requested_source
+   character(*), intent(in) :: detail
+   character(len=180) :: label
+   character(len=8) :: scheme_name, source_name
+
+   select case (scheme_id)
+   case (TIME_SCHEME_DG)
+      scheme_name = 'dg'
+   case (TIME_SCHEME_PR)
+      scheme_name = 'pr'
+   case (TIME_SCHEME_BE)
+      scheme_name = 'be'
+   case default
+      scheme_name = 'unknown'
+   end select
+   if (requested_source == CONSTANT_SOURCE) then
+      source_name = 'constant'
+   else
+      source_name = 'linear-t'
+   end if
+   label = trim(scheme_name)//'/'//trim(source_name)//': '//trim(detail)
+
+end function case_label
+
+subroutine check(label, condition)
+   character(*), intent(in) :: label
+   logical, intent(in) :: condition
+
+   checks = checks + 1
+   if (.not. condition) failures = failures + 1
+   if (MYRANK == 0) then
+      if (condition) then
+         write (*, '(A,1X,A)') 'PASS', trim(label)
+      else
+         write (*, '(A,1X,A)') 'FAIL', trim(label)
+      end if
+   end if
+
+end subroutine check
 
 end program test_igrm_eirksson_solver
