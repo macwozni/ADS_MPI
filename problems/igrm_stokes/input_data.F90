@@ -4,18 +4,22 @@
 !
 ! DESCRIPTION:
 !> @file input_data.F90
-!> @brief Parameters and manufactured data for the stationary 3D Stokes
-!> iGRM problem.
+!> @brief CLI parameters for the transient projection driver and legacy
+!> stationary manufactured-data helpers retained for focused tests.
 !
-!> @details The manufactured solution is the `stokes3_type2` field from the
-!> iga-ads DGiGRM example.  On the unit cube it satisfies
+!> @details The public transient driver obtains its time-dependent data from
+!> `igrm_stokes_transient_model`.  The functions below `InitializeParameters`
+!> preserve the earlier `stokes3_type2` stationary oracle.  On the unit cube
+!> that legacy field satisfies
 !> \f$-\nu\Delta\boldsymbol u+\nabla p=\boldsymbol f\f$ and
 !> \f$\nabla\cdot\boldsymbol u=0\f$, with \f$\nu=1\f$.
 !
 !------------------------------------------------------------------------------
 module input_data
 
-   use argument_parser, only: ReadIntegerArgument, RequirePositiveInteger, &
+   use argument_parser, only: ReadIntegerArgument, ReadRealArgument, &
+                              ReadStringArgument, RequirePositiveInteger, &
+                              RequirePositiveReal, &
                               RequireSafeSplineDimensions
 
    implicit none
@@ -29,6 +33,11 @@ module input_data
    integer(kind=4), public :: nelem(3)
    integer(kind=4), public :: p_test(3)
    integer(kind=4), public :: p_trial(3)
+   integer(kind=4), public :: c_test(3)
+   integer(kind=4), public :: c_trial(3)
+   integer(kind=4), public :: steps
+   real(kind=8), public :: dt
+   character(len=16), public :: time_scheme
    integer(kind=4), public :: procx, procy, procz
 
    public :: InitializeParameters
@@ -49,18 +58,17 @@ module input_data
 
 contains
 
-!> @brief Read element counts, test and trial degrees, and the MPI grid.
+!> @brief Read the projection-method discretization, time grid, and MPI grid.
    subroutine InitializeParameters
       implicit none
       integer(kind=4) :: direction
-      integer(kind=8) :: discontinuous_extent, trial_extent, trial_continuity
 
-      if (command_argument_count() /= 12) then
+      if (command_argument_count() /= 15) then
          write(*, '(A)') "proper usage with arguments: " // &
             "<nelem_x> <nelem_y> <nelem_z> " // &
             "<ptest_x> <ptest_y> <ptest_z> " // &
             "<ptrial_x> <ptrial_y> <ptrial_z> " // &
-            "<procx> <procy> <procz>"
+            "<steps> <dt> <projection> <procx> <procy> <procz>"
          stop 5
       end if
 
@@ -69,9 +77,12 @@ contains
          call ReadIntegerArgument(direction + 3, p_test(direction))
          call ReadIntegerArgument(direction + 6, p_trial(direction))
       end do
-      call ReadIntegerArgument(10, procx)
-      call ReadIntegerArgument(11, procy)
-      call ReadIntegerArgument(12, procz)
+      call ReadIntegerArgument(10, steps)
+      call ReadRealArgument(11, dt)
+      call ReadStringArgument(12, time_scheme)
+      call ReadIntegerArgument(13, procx)
+      call ReadIntegerArgument(14, procy)
+      call ReadIntegerArgument(15, procz)
 
       do direction = 1, 3
          call RequirePositiveInteger(nelem(direction), "number of elements")
@@ -95,33 +106,36 @@ contains
          stop 5
       end if
 
-      if (any(p_test < p_trial)) then
-         write(*, '(A)') "test polynomial degree must be greater than " // &
-                         "or equal to trial polynomial degree"
+      if (any(p_trial < 4)) then
+         write(*, '(A)') "projection trial polynomial degree must be at " // &
+                         "least four for the verified polynomial model"
+         stop 5
+      end if
+
+      if (any(p_test <= p_trial)) then
+         write(*, '(A)') "projection test polynomial degree must be " // &
+                         "strictly greater than trial polynomial degree"
          stop 5
       end if
 
       do direction = 1, 3
          call RequireSafeSplineDimensions(nelem(direction), p_test(direction))
          call RequireSafeSplineDimensions(nelem(direction), p_trial(direction))
-         discontinuous_extent = int(nelem(direction), kind=8)* &
-            (int(p_test(direction), kind=8) + 1_8) - 1_8
-         if (discontinuous_extent > &
-             int(huge(nelem(direction)), kind=8)) then
-            write(*, '(A)') "discontinuous test-space dimensions exceed " // &
-                            "supported integer range"
-            stop 5
-         end if
-         trial_continuity = min(1_8, int(p_trial(direction), kind=8) - 1_8)
-         trial_extent = int(nelem(direction), kind=8)* &
-            (int(p_trial(direction), kind=8) - trial_continuity) + &
-            trial_continuity
-         if (trial_extent > int(huge(nelem(direction)), kind=8)) then
-            write(*, '(A)') "C1 trial-space dimensions exceed supported " // &
-                            "integer range"
-            stop 5
-         end if
       end do
+
+      ! Degree elevation with the same C^(p_trial-1) continuity gives a
+      ! nested test space on the identical geometric mesh.  This nesting is
+      ! what makes trial-space passive directions equivalent to the full
+      ! tensor test space in each directionally enriched iGRM stage.
+      c_trial = p_trial - 1
+      c_test = p_trial - 1
+
+      call RequirePositiveInteger(steps, "number of full time steps")
+      call RequirePositiveReal(dt, "time step")
+      if (trim(time_scheme) /= "projection") then
+         write(*, '(A)') "igrm_stokes supports only the projection scheme"
+         stop 5
+      end if
 
       call RequirePositiveInteger(procx, "process-grid dimension")
       call RequirePositiveInteger(procy, "process-grid dimension")

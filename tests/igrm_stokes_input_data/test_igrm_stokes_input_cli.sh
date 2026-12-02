@@ -36,45 +36,48 @@ assert_failure() {
     case_count=$((case_count + 1))
 }
 
-reference=(4 4 4 2 2 2 2 2 2 1 1 1)
-assert_output "4 4 4 2 2 2 2 2 2 1 1 1" "$probe" "${reference[@]}"
-assert_output "4 5 6 4 3 2 3 2 1 1 2 3" \
-    "$probe" 4 5 6 4 3 2 3 2 1 1 2 3
+reference=(4 4 4 5 5 5 4 4 4 2 0.05 projection 1 1 1)
+
+assert_mutation_failure() {
+    local expected_message=$1
+    local argument_index=$2
+    local replacement=$3
+    local arguments=("${reference[@]}")
+
+    arguments[$argument_index]=$replacement
+    assert_failure "$expected_message" "$probe" "${arguments[@]}"
+}
+
+assert_output $'4 4 4 5 5 5 4 4 4 2 1 1 1\n  0.0500 projection' \
+    "$probe" "${reference[@]}"
+assert_output $'4 5 6 9 8 7 8 6 4 3 1 2 3\n  0.1250 projection' \
+    "$probe" 4 5 6 9 8 7 8 6 4 3 0.125 projection 1 2 3
 
 assert_failure "proper usage with arguments" "$probe"
 assert_failure "proper usage with arguments" "$probe" "${reference[@]}" 99
-assert_failure "invalid integer argument" \
-    "$probe" 4 4 4 2 invalid 2 2 2 2 1 1 1
-assert_failure "number of elements must be positive" \
-    "$probe" 0 4 4 2 2 2 2 2 2 1 1 1
-assert_failure "number of elements must be positive" \
-    "$probe" 4 -1 4 2 2 2 2 2 2 1 1 1
-assert_failure "test polynomial degree must be positive" \
-    "$probe" 4 4 4 0 2 2 2 2 2 1 1 1
-assert_failure "trial polynomial degree must be positive" \
-    "$probe" 4 4 4 2 2 2 2 0 2 1 1 1
-assert_failure "unsupported polynomial degree in iGRM test space" \
-    "$probe" 4 4 4 2 10 2 2 2 2 1 1 1
-assert_failure "unsupported polynomial degree in iGRM trial space" \
-    "$probe" 4 4 4 9 9 9 2 2 10 1 1 1
-assert_failure \
-    "test polynomial degree must be greater than or equal to trial polynomial degree" \
-    "$probe" 4 4 4 1 2 2 2 2 2 1 1 1
-assert_failure \
-    "test polynomial degree must be greater than or equal to trial polynomial degree" \
-    "$probe" 4 4 4 2 2 2 2 3 2 1 1 1
-assert_failure "spline dimensions exceed supported integer range" \
-    "$probe" 2147483647 4 4 2 2 2 2 2 2 1 1 1
-assert_failure "spline dimensions exceed supported integer range" \
-    "$probe" 4 4 2147483647 2 2 2 2 2 2 1 1 1
-assert_failure \
-    "discontinuous test-space dimensions exceed supported integer range" \
-    "$probe" 214748365 4 4 9 2 2 1 1 1 1 1 1
-assert_failure "process-grid dimension must be positive" \
-    "$probe" 4 4 4 2 2 2 2 2 2 0 1 1
-assert_failure "process-grid dimension must be positive" \
-    "$probe" 4 4 4 2 2 2 2 2 2 1 -2 1
-assert_failure "process-grid dimension must be positive" \
-    "$probe" 4 4 4 2 2 2 2 2 2 1 1 0
+assert_mutation_failure "invalid integer argument" 4 invalid
+assert_mutation_failure "invalid real argument" 10 invalid
+assert_mutation_failure "number of elements must be positive" 0 0
+assert_mutation_failure "number of elements must be positive" 1 -1
+assert_mutation_failure "test polynomial degree must be positive" 3 0
+assert_mutation_failure "trial polynomial degree must be positive" 7 0
+assert_mutation_failure "unsupported polynomial degree in iGRM test space" 4 10
+assert_mutation_failure "unsupported polynomial degree in iGRM trial space" 8 10
+assert_mutation_failure \
+    "projection trial polynomial degree must be at least four" 6 3
+assert_mutation_failure \
+    "projection test polynomial degree must be strictly greater than trial polynomial degree" \
+    3 4
+assert_mutation_failure "number of full time steps must be positive" 9 0
+assert_mutation_failure "time step must be positive" 10 0
+assert_mutation_failure "igrm_stokes supports only the projection scheme" \
+    11 crank_nicolson
+assert_mutation_failure "spline dimensions exceed supported integer range" \
+    0 2147483647
+assert_mutation_failure "spline dimensions exceed supported integer range" \
+    2 2147483647
+assert_mutation_failure "process-grid dimension must be positive" 12 0
+assert_mutation_failure "process-grid dimension must be positive" 13 -2
+assert_mutation_failure "process-grid dimension must be positive" 14 0
 
 printf 'OK (%d command-line cases)\n' "$case_count"

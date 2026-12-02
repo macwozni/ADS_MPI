@@ -161,27 +161,47 @@ Invalid CLI input, an inconsistent MPI grid, solver/output failures, and cleanup
 failures retain their own nonzero error statuses and are never converted to a
 diagnostic success.
 
-## 3D DG-iGRM Stokes
+## Transient 3D projection-iGRM Stokes
 
-`igrm_stokes` implements the manufactured, stationary three-dimensional
-Stokes problem from the upstream `DGiGRM_stokes_3D` example:
+`igrm_stokes` solves
 
 ```text
--Laplace(v) + grad(p) = f,
-div(v) = 0
+u_t - nu Laplacian(u) + grad(p) = f,
+div(u) = 0,  nu = 1,
 ```
 
-The manufactured velocity boundary values are imposed weakly with Nitsche
-terms. The residual/test fields are discontinuous between elements, while the
-trial velocity and pressure use conforming tensor-product B-spline spaces. The
-problem-local assembler includes the volume velocity/pressure coupling and the
-DG facet jump, average, and penalty terms. It forms the complete mixed iGRM
-saddle system, augments it with a Lagrange multiplier enforcing zero mean
-trial pressure, and solves it once with MUMPS.
+for three velocity components and mean-zero pressure. Its reference is the
+active `stokes_projection` path (`prob_manufactured_poly`, `Re=1`,
+`navier_stokes=false`) from `iga-ads` revision
+`d31d5ddd71cf9d23865362ed2420c004a4078798`. That 2D C++ source was analysed
+statically and was not executed. This implementation is not the global DG
+`stokes_dg_split` formulation.
 
-The formulation follows
-[`DGiGRM_stokes_3D`](https://github.com/marcinlos/iga-ads/blob/959ac6e03b6b0e7332c1e253c1907bc502269d74/examples/dg/laplace.cpp#L1552)
-at upstream revision `959ac6e03b6b0e7332c1e253c1907bc502269d74`.
+For `alpha=dt*nu/2`, `P_i=I+alpha*A_i`, and `Q_i=I-alpha*A_i`, the documented
+3D extension is
+
+```text
+P_z P_y P_x u^(n+1) = Q_z Q_y Q_x u^n + dt (f-grad(p*))^(n+1/2).
+```
+
+The code solves for the increment with three directional iGRM stages. Its
+first RHS includes `dt[f-grad(p*)-nu*(A_x+A_y+A_z)u^n]` and the exact product
+correction `-dt^3*nu^3/4*A_x*A_y*A_z*u^n`; the following two stages transfer
+that result by mass. Each velocity stage uses `P_i` for both its trial
+operator and test Gram. Strong homogeneous coefficients impose the exact
+velocity trace.
+
+Pressure initialization projects `p(0)` and
+`phi(0)=p(dt/2)-p(0)`. Every step forms `p*=p+phi`, then computes
+
+```text
+(I+A_z)(I+A_y)(I+A_x) phi = -div(u^(n+1))/dt
+```
+
+with a mass-only test Gram and no pressure boundary constraint. The active
+reference has `chi=0`, so the mass corrector is `p<-p+phi`, followed by
+zero-mean normalization. Velocity is reported at `t_n+dt`; pressure and the
+midpoint source are at `t_n+dt/2`.
 
 Arguments:
 
@@ -189,24 +209,34 @@ Arguments:
 <nelem_x> <nelem_y> <nelem_z> \
 <ptest_x> <ptest_y> <ptest_z> \
 <ptrial_x> <ptrial_y> <ptrial_z> \
-<procx> <procy> <procz>
+<steps> <dt> projection <procx> <procy> <procz>
 ```
 
-All polynomial degrees must be positive. Each test-space degree must be
-greater than or equal to its trial-space counterpart. The test space is
-discontinuous and the trial space uses the upstream `C1` continuity (`C0` for
-linear splines, where `C1` is impossible). The default of four elements and
-equal degree two in every direction exactly selects the upstream spaces.
+The verified space contract is `p_trial>=4`, `p_test>p_trial`, and
+`c_trial=c_test=p_trial-1` in each direction, with degrees at most 9. On the
+same mesh this degree elevation nests the trial space in the test space. For a
+passive direction, `C=M_test*E` implies
+`C^T*M_test^(-1)*C=M_trial`; therefore the existing directionally enriched
+solve is the exact tensor reduction of the full passive test factor.
 
-The root rank assembles and solves this correctness baseline, then broadcasts
-the four trial fields. `result.vti` contains a three-component `Velocity`
-array and a scalar `Pressure` array. The driver also reports algebraic RMS and
-relative residuals, velocity and pressure L2 errors, and the L2 divergence.
+MPI distributes data, assembly, and directional redistribution. Each
+directional communicator gathers its one-dimensional systems to its own
+coordinate-zero rank; the existing `SolveOneDirection` invokes the MUMPS
+wrapper with `MPI_COMM_SELF`, then scatters the results. This is not a global
+Stokes solve on world rank 0. OpenMP remains active for local assembly.
+`MPI_COMM_SELF` identifies the local wrapper execution, not the linked library
+variant. Sequential MUMPS remains the required library target; effective-link
+verification or correction is deferred and no link setting is changed here.
 
 ```bash
-/opt/lib/mpich-5.0.0/bin/mpiexec -n 1 ./mymake/EXEC/igrm_stokes \
-  4 4 4 2 2 2 2 2 2 1 1 1
+/opt/lib/mpich-5.0.0/bin/mpiexec -n 2 ./mymake/EXEC/igrm_stokes \
+  3 2 2 5 5 5 4 4 4 2 0.025 projection 2 1 1
 ```
+
+Set `ADS_STOKES_WRITE_VTK=1` to write the existing three-component `Velocity`
+and scalar `Pressure` VTI output. The full stage table, manufactured field,
+diagnostics, independent oracle, and exact scope are documented in
+[`problems/igrm_stokes/README.md`](../problems/igrm_stokes/README.md).
 
 ## 3D DPG/iGRM Pollution
 

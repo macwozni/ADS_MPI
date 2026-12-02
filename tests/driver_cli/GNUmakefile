@@ -131,6 +131,9 @@ run-integration: all
 	MPIEXEC='$(MPIEXEC)' EXEC_DIR='$(abspath $(EXEC_DIR))' \
 		DRIVER_INTEGRATION_TIMEOUT='$(DRIVER_INTEGRATION_TIMEOUT)' \
 		$(PYTHON) ./test_driver_integration.py
+	MPIEXEC='$(MPIEXEC)' EXEC_DIR='$(abspath $(EXEC_DIR))' \
+		DRIVER_INTEGRATION_TIMEOUT='$(DRIVER_INTEGRATION_TIMEOUT)' \
+		$(PYTHON) ./test_igrm_stokes_projection.py
 
 run-legacy-ads-regression: oracle
 	env PYTHONDONTWRITEBYTECODE=1 \

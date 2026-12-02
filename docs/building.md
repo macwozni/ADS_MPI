@@ -46,7 +46,10 @@ GKlib:        /opt/lib/GKlib/lib64/libGKlib.a
 
 The code is still an MPI program. Directional linear solves are executed with
 MUMPS on `MPI_COMM_SELF`, so each rank solves its local gathered systems while
-the ADS workflow itself remains distributed through MPI.
+the ADS workflow itself remains distributed through MPI. This communicator
+choice does not by itself prove which MUMPS library variant the effective link
+selected; the sequential library remains the required target and must be
+verified separately when link settings change.
 
 The current debug-style options use bounds checking and AddressSanitizer:
 

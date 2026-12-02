@@ -40,9 +40,17 @@ matrix does more than check process status:
   serial and hybrid VTI output. Its refined OMP1/OMP4 case must also report
   more than 4096 sparse entries, which guarantees that the OMP4 run reaches
   the library's parallel MUMPS-format conversion branch;
-- iGRM Stokes requires finite, small algebraic residuals, finite velocity,
-  pressure, and divergence errors, improving refined errors, valid coupled
-  velocity/pressure VTI output, and identical serial and hybrid results;
+- transient iGRM Stokes runs two full steps of the public projection driver for
+  MPI/OpenMP configurations 1x1, 1x4, 2x1, 4x1, and two distinct 2x2 cases.
+  The matrix includes an uneven X split, a two-axis `2x2x1` process grid, a Y
+  split, and a Z split. It requires positive assembly work on every rank,
+  exact requested thread-team participation, diagnostics at steps 0, 1, and 2,
+  homogeneous velocity traces, mean-zero pressure, bounded velocity/pressure
+  and gradient errors, bounded divergence and directional MUMPS residuals,
+  valid vector/pressure VTI output, and agreement of all 23 initial,
+  intermediate, and final coefficient fields plus every diagnostic. A separate
+  two-step one-element run is compared with an independent Bernstein/Gauss
+  dense oracle that does not import production assembly or solve code;
 - iGRM pollution executes two real physical source steps, validates the zero
   initial state and evolving finite concentration through `out_2.vti`, and
   compares the serial and hybrid MPI/OpenMP fields on a reduced `5^3` output
@@ -63,6 +71,11 @@ least one active space. The nonzero pure-diffusion oracle accepts an explicit
 process grid so redistribution defects cannot hide behind its production zero
 solution; the public `pure_diffusion_igrm` executable itself is also run as a
 `1x2x2` OMP1/OMP4 pair and its complete reported solution history is compared.
-`igrm_stokes` and `igrm_pollution` currently assemble and solve on
-rank zero; their four-rank cases therefore validate topology setup, broadcast,
-output, and OpenMP invariance, but are not claimed as distributed-DOF solves.
+`igrm_stokes` instead uses distributed assembly and directional
+gather/solve/scatter: the existing MUMPS wrapper runs each independent
+one-dimensional system with `MPI_COMM_SELF` on the relevant directional rank.
+That local communicator is not evidence of the linked library variant;
+sequential MUMPS is the target, while effective-link correction is deferred.
+`igrm_pollution` currently assembles and solves on rank zero; its four-rank
+cases therefore validate topology setup, broadcast, output, and OpenMP
+invariance, but are not claimed as distributed-DOF solves.

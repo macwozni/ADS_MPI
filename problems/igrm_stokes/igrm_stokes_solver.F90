@@ -1155,13 +1155,16 @@ end subroutine CleanupIGRMStokesSolution
 !------------------------------------------------------------------------------
 !> Evaluate velocity, pressure, and velocity divergence at one point.
 !------------------------------------------------------------------------------
-subroutine EvaluateIGRMStokes(solution, point, velocity, pressure, divergence)
+subroutine EvaluateIGRMStokes(solution, point, velocity, pressure, divergence, &
+                              velocity_gradient, pressure_gradient)
    use basis, only: FindSpan, DersBasisFuns
 
    implicit none
    type(IGRMStokesSolution), intent(in) :: solution
    real(kind=8), intent(in) :: point(3)
    real(kind=8), intent(out) :: velocity(3), pressure, divergence
+   real(kind=8), intent(out), optional :: velocity_gradient(3, 3)
+   real(kind=8), intent(out), optional :: pressure_gradient(3)
    real(kind=8), allocatable :: bx(:, :), by(:, :), bz(:, :)
    integer(kind=4) :: span_x, span_y, span_z, x0, y0, z0
    integer(kind=4) :: ax, ay, az, ix, iy, iz, index_value, field
@@ -1171,6 +1174,8 @@ subroutine EvaluateIGRMStokes(solution, point, velocity, pressure, divergence)
    velocity = 0.d0
    pressure = 0.d0
    divergence = 0.d0
+   if (present(velocity_gradient)) velocity_gradient = 0.d0
+   if (present(pressure_gradient)) pressure_gradient = 0.d0
    if (.not. allocated(solution%coefficients)) return
    coordinate = max(0.d0, min(1.d0, point))
    allocate (bx(0:solution%p(1), 0:1))
@@ -1200,9 +1205,25 @@ subroutine EvaluateIGRMStokes(solution, point, velocity, pressure, divergence)
             do field = VELOCITY_X, VELOCITY_Z
                velocity(field) = velocity(field) + &
                   solution%coefficients(index_value, field)*basis_value
+               if (present(velocity_gradient)) then
+                  velocity_gradient(field, 1) = velocity_gradient(field, 1) + &
+                     solution%coefficients(index_value, field)*derivative_x
+                  velocity_gradient(field, 2) = velocity_gradient(field, 2) + &
+                     solution%coefficients(index_value, field)*derivative_y
+                  velocity_gradient(field, 3) = velocity_gradient(field, 3) + &
+                     solution%coefficients(index_value, field)*derivative_z
+               end if
             end do
             pressure = pressure + &
                solution%coefficients(index_value, PRESSURE_FIELD)*basis_value
+            if (present(pressure_gradient)) then
+               pressure_gradient(1) = pressure_gradient(1) + &
+                  solution%coefficients(index_value, PRESSURE_FIELD)*derivative_x
+               pressure_gradient(2) = pressure_gradient(2) + &
+                  solution%coefficients(index_value, PRESSURE_FIELD)*derivative_y
+               pressure_gradient(3) = pressure_gradient(3) + &
+                  solution%coefficients(index_value, PRESSURE_FIELD)*derivative_z
+            end if
             divergence = divergence + &
                solution%coefficients(index_value, VELOCITY_X)*derivative_x + &
                solution%coefficients(index_value, VELOCITY_Y)*derivative_y + &

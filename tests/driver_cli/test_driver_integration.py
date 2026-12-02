@@ -2063,73 +2063,10 @@ def run_suite(suite: IntegrationSuite) -> None:
 
     run_igrm_eriksson_regression(suite)
 
-    # The 3D DG-iGRM Stokes problem has discontinuous residual spaces and
-    # conforming trial spaces for three velocity components and pressure.
-    # Exercise the complete mixed MUMPS system, its manufactured-solution
-    # diagnostics, coupled VTI output, refinement, and root-only MPI broadcast.
-    igrm_stokes_coarse = suite.run_driver(
-        "iGRM Stokes coarse serial",
-        1,
-        1,
-        "igrm_stokes",
-        [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1],
-    )
-    suite.expect_igrm_stokes_metrics(igrm_stokes_coarse)
-    suite.expect_valid_stokes_vti(igrm_stokes_coarse, "result.vti")
-    igrm_stokes_refined = suite.run_driver(
-        "iGRM Stokes refined serial",
-        1,
-        1,
-        "igrm_stokes",
-        [3, 3, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1],
-    )
-    suite.expect_igrm_stokes_metrics(igrm_stokes_refined)
-    suite.expect_valid_stokes_vti(igrm_stokes_refined, "result.vti")
-    suite.expect_igrm_stokes_refinement(igrm_stokes_coarse, igrm_stokes_refined)
-    igrm_stokes_exact = suite.run_driver(
-        "iGRM Stokes represented polynomial",
-        1,
-        1,
-        "igrm_stokes",
-        [1, 1, 1, 4, 4, 4, 4, 4, 4, 1, 1, 1],
-    )
-    suite.expect_igrm_stokes_polynomial_exactness(igrm_stokes_exact)
-    suite.expect_valid_stokes_vti(igrm_stokes_exact, "result.vti")
-    igrm_stokes_hybrid = suite.run_driver(
-        "iGRM Stokes hybrid",
-        2,
-        2,
-        "igrm_stokes",
-        [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1],
-    )
-    suite.expect_igrm_stokes_metrics(igrm_stokes_coarse, igrm_stokes_hybrid)
-    suite.expect_matching_stokes_vti(
-        igrm_stokes_coarse, igrm_stokes_hybrid, "result.vti"
-    )
-    igrm_stokes_yz_omp1 = suite.run_driver(
-        "iGRM Stokes four-rank topology 1x2x2 OMP1",
-        4,
-        1,
-        "igrm_stokes",
-        [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2],
-    )
-    suite.expect_igrm_stokes_metrics(igrm_stokes_coarse, igrm_stokes_yz_omp1)
-    igrm_stokes_yz_omp4 = suite.run_driver(
-        "iGRM Stokes four-rank topology 1x2x2 OMP4",
-        4,
-        4,
-        "igrm_stokes",
-        [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2],
-    )
-    suite.expect_igrm_stokes_metrics(igrm_stokes_coarse, igrm_stokes_yz_omp4)
-    for candidate in (igrm_stokes_yz_omp1, igrm_stokes_yz_omp4):
-        suite.expect_matching_stokes_vti(
-            igrm_stokes_coarse, candidate, "result.vti"
-        )
-    suite.expect_matching_stokes_vti(
-        igrm_stokes_yz_omp1, igrm_stokes_yz_omp4, "result.vti"
-    )
-    suite.expect_igrm_stokes_metrics(igrm_stokes_yz_omp1, igrm_stokes_yz_omp4)
+    # Transient projection Stokes has a dedicated integration runner.  It
+    # compares complete coefficient dumps and diagnostics for the required
+    # six MPI/OpenMP configurations and checks the independent dense oracle.
+    # GNUmakefile invokes it immediately after this general driver suite.
 
     # Exercise two physical DPG steps with a genuinely enriched test space.
     # Source-aware quadrature resolves the radius-25 source independently of

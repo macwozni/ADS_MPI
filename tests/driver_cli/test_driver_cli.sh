@@ -72,6 +72,22 @@ expect_igrm_eriksson_failure() {
         "${arguments[@]}"
 }
 
+igrm_stokes_valid=(
+    2 2 2  5 5 5  4 4 4  1 0.05 projection  1 1 1
+)
+
+expect_igrm_stokes_failure() {
+    local label=$1
+    local expected_message=$2
+    local argument_index=$3
+    local replacement=$4
+    local arguments=("${igrm_stokes_valid[@]}")
+
+    arguments[$argument_index]=$replacement
+    expect_failure "$label" 1 igrm_stokes "$expected_message" \
+        "${arguments[@]}"
+}
+
 # Each real main program must delegate an invalid argument count to its
 # production input_data module before entering the numerical workflow.
 expect_failure 'L2 argument count' 1 l2 'proper usage with arguments:'
@@ -93,10 +109,10 @@ expect_failure 'iGRM Stokes argument count' 1 igrm_stokes \
     'proper usage with arguments:'
 expect_failure 'iGRM Stokes missing integer' 1 igrm_stokes \
     'proper usage with arguments:' \
-    2 2 2 2 2 2 2 2 2 1 1
+    "${igrm_stokes_valid[@]:0:14}"
 expect_failure 'iGRM Stokes extra integer' 1 igrm_stokes \
     'proper usage with arguments:' \
-    2 2 2 2 2 2 2 2 2 1 1 1 99
+    "${igrm_stokes_valid[@]}" 99
 expect_failure 'iGRM pollution argument count' 1 igrm_pollution \
     'proper usage with arguments:'
 expect_failure 'iGRM pollution missing integer' 1 igrm_pollution \
@@ -126,7 +142,7 @@ expect_failure 'iGRM Eriksson partial integer' 1 igrm_eirksson \
     '2 junk' "${igrm_eriksson_valid[@]:1}"
 expect_failure 'iGRM Stokes partial integer' 1 igrm_stokes \
     'invalid integer argument:' \
-    '2 junk' 2 2 2 2 2 2 2 2 1 1 1
+    '2 junk' "${igrm_stokes_valid[@]:1}"
 expect_failure 'iGRM pollution partial integer' 1 igrm_pollution \
     'invalid integer argument:' \
     '4 junk' 0 1 0 2 1 1 1 1 1
@@ -140,6 +156,8 @@ expect_failure 'pure diffusion partial real' 1 pure_diffusion_igrm 'invalid real
     3 1 1 1 1 0 '0.1 junk'
 expect_failure 'oil partial real' 1 oil 'invalid real argument:' \
     2 1 1 1 1 0 '0.1 junk' 0 0
+expect_igrm_stokes_failure 'iGRM Stokes partial real dt' \
+    'invalid real argument:' 10 '0.05 junk'
 expect_failure 'iGRM L2 partial tau' 1 igrm_l2 'invalid real argument:' \
     3 3 3 2 2 2 1 1 1 1 1 1 '0.1 junk' dg
 expect_failure 'iGRM heat partial real' 1 igrm_heat 'invalid real argument:' \
@@ -266,27 +284,28 @@ expect_igrm_eriksson_failure 'iGRM Eriksson unenriched test space' \
 expect_igrm_eriksson_failure 'iGRM Eriksson zero process-grid dimension' \
     'process-grid dimension must be positive' 15 0
 
-expect_failure 'iGRM Stokes zero elements' 1 igrm_stokes \
-    'number of elements must be positive' \
-    0 2 2 2 2 2 2 2 2 1 1 1
-expect_failure 'iGRM Stokes negative test degree' 1 igrm_stokes \
-    'test polynomial degree must be positive' \
-    2 2 2 -1 2 2 2 2 2 1 1 1
-expect_failure 'iGRM Stokes zero test degree' 1 igrm_stokes \
-    'test polynomial degree must be positive' \
-    2 2 2 0 2 2 2 2 2 1 1 1
-expect_failure 'iGRM Stokes negative trial degree' 1 igrm_stokes \
-    'trial polynomial degree must be positive' \
-    2 2 2 2 2 2 -1 2 2 1 1 1
-expect_failure 'iGRM Stokes zero trial degree' 1 igrm_stokes \
-    'trial polynomial degree must be positive' \
-    2 2 2 2 2 2 0 2 2 1 1 1
-expect_failure 'iGRM Stokes test degree below trial degree' 1 igrm_stokes \
-    'test polynomial degree must be greater than or equal to trial polynomial degree' \
-    2 2 2 1 2 2 2 2 2 1 1 1
-expect_failure 'iGRM Stokes zero process-grid dimension' 1 igrm_stokes \
-    'process-grid dimension must be positive' \
-    2 2 2 2 2 2 2 2 2 1 0 1
+expect_igrm_stokes_failure 'iGRM Stokes zero elements' \
+    'number of elements must be positive' 0 0
+expect_igrm_stokes_failure 'iGRM Stokes negative test degree' \
+    'test polynomial degree must be positive' 3 -1
+expect_igrm_stokes_failure 'iGRM Stokes zero test degree' \
+    'test polynomial degree must be positive' 3 0
+expect_igrm_stokes_failure 'iGRM Stokes negative trial degree' \
+    'trial polynomial degree must be positive' 6 -1
+expect_igrm_stokes_failure 'iGRM Stokes zero trial degree' \
+    'trial polynomial degree must be positive' 6 0
+expect_igrm_stokes_failure 'iGRM Stokes trial degree below verified minimum' \
+    'at least four for the verified polynomial model' 6 3
+expect_igrm_stokes_failure 'iGRM Stokes unenriched test degree' \
+    'strictly greater than trial polynomial degree' 3 4
+expect_igrm_stokes_failure 'iGRM Stokes zero time steps' \
+    'number of full time steps must be positive' 9 0
+expect_igrm_stokes_failure 'iGRM Stokes zero dt' \
+    'time step must be positive' 10 0
+expect_igrm_stokes_failure 'iGRM Stokes unsupported scheme' \
+    'supports only the projection scheme' 11 cn
+expect_igrm_stokes_failure 'iGRM Stokes zero process-grid dimension' \
+    'process-grid dimension must be positive' 13 0
 
 expect_failure 'iGRM pollution zero elements' 1 igrm_pollution \
     'number of elements must be positive' \
@@ -328,12 +347,8 @@ expect_failure 'iGRM heat overflowing spline extent' 1 igrm_heat \
     2147483647 3 3 2 2 2 1 1 1 1 1 1 0 0.1
 expect_igrm_eriksson_failure 'iGRM Eriksson overflowing spline extent' \
     'spline dimensions exceed supported integer range' 0 2147483647
-expect_failure 'iGRM Stokes overflowing spline extent' 1 igrm_stokes \
-    'spline dimensions exceed supported integer range' \
-    2147483647 2 2 2 2 2 2 2 2 1 1 1
-expect_failure 'iGRM Stokes overflowing discontinuous extent' 1 igrm_stokes \
-    'discontinuous test-space dimensions exceed supported integer range' \
-    214748365 2 2 9 2 2 1 1 1 1 1 1
+expect_igrm_stokes_failure 'iGRM Stokes overflowing spline extent' \
+    'spline dimensions exceed supported integer range' 0 2147483647
 expect_failure 'iGRM pollution overflowing spline extent' 1 igrm_pollution \
     'spline dimensions exceed supported integer range' \
     2147483647 0 1 0 2 1 1 1 1 1
@@ -372,12 +387,10 @@ expect_igrm_eriksson_failure 'iGRM Eriksson unsupported y degree' \
     'polynomial degree exceeds supported maximum 9' 4 10
 expect_igrm_eriksson_failure 'iGRM Eriksson unsupported z degree' \
     'polynomial degree exceeds supported maximum 9' 5 10
-expect_failure 'iGRM Stokes unsupported test degree' 1 igrm_stokes \
-    'unsupported polynomial degree in iGRM test space' \
-    1 1 1 10 10 10 10 10 10 1 1 1
-expect_failure 'iGRM Stokes unsupported trial degree' 1 igrm_stokes \
-    'unsupported polynomial degree in iGRM trial space' \
-    1 1 1 9 9 9 9 9 10 1 1 1
+expect_igrm_stokes_failure 'iGRM Stokes unsupported test degree' \
+    'unsupported polynomial degree in iGRM test space' 3 10
+expect_igrm_stokes_failure 'iGRM Stokes unsupported trial degree' \
+    'unsupported polynomial degree in iGRM trial space' 6 10
 expect_failure 'iGRM pollution unsupported trial degree' 1 igrm_pollution \
     'unsupported polynomial degree in iGRM trial space' \
     4 0 10 0 2 1 1 1 1 1

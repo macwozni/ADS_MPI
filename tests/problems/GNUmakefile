@@ -23,6 +23,7 @@ SUITES := \
 	igrm_eirksson_diagnostics \
 	igrm_stokes_input_data \
 	igrm_stokes_rhs_fun \
+	igrm_stokes_transient_model \
 	igrm_stokes_solver \
 	igrm_pollution_input_data \
 	igrm_pollution_rhs_fun \

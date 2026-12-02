@@ -69,8 +69,8 @@ ADS_ERIKSSON_ALLOW_BLOCKED_DIRICHLET=1 \
     2 2 2 3 3 3 1 1 1 \
     2 2 2 1 1 1 1 1 1 1 0.025 dg
 run_smoke iGRM-Stokes igrm_stokes \
-    2 2 2 2 2 2 2 2 2 \
-    1 1 1
+    1 1 1 5 5 5 4 4 4 \
+    1 0.05 projection 1 1 1
 ADS_POLLUTION_OUTPUT_RESOLUTION=4 \
     run_smoke iGRM-pollution igrm_pollution \
     4 0 1 0 2 1 1 1 1 1

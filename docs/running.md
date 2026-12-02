@@ -49,7 +49,13 @@ make run-igrm_eirksson NP=1
 # Explicit diagnostic acknowledgement: marker remains BLOCKED, status is 0.
 make run-igrm_eirksson NP=1 \
   RUN_ENV='ADS_ERIKSSON_ALLOW_BLOCKED_DIRICHLET=1'
-make run-igrm_stokes NP=1
+# Transient projection Stokes; the MUMPS wrapper uses MPI_COMM_SELF inside
+# distributed directional solves. Sequential MUMPS is the library target, but
+# effective-link verification/correction is a separate task. The rank count
+# matches the trailing 2x1x1 grid.
+make run-igrm_stokes NP=2 OMP_NUM_THREADS=2 \
+  ARGS='3 2 2 5 5 5 4 4 4 2 0.025 projection 2 1 1' \
+  RUN_ENV='ADS_STOKES_WRITE_VTK=1'
 make run-igrm_pollution NP=1
 ```
 
@@ -63,6 +69,8 @@ The executables may also be invoked directly:
 
 ```bash
 /opt/lib/mpich-5.0.0/bin/mpiexec -n 1 ./mymake/EXEC/l2 2 2 2 1 1 1 1
+/opt/lib/mpich-5.0.0/bin/mpiexec -n 1 ./mymake/EXEC/igrm_stokes \
+  2 2 2 5 5 5 4 4 4 2 0.05 projection 1 1 1
 ```
 
 ## Driver reference
